@@ -1,0 +1,41 @@
+name: CI Diagnosis Demo - Intentional Compile Failure
+
+# 仅用于学习诊断失败日志，不合并到 main。
+on:
+  push:
+    branches: [demo/ci-diagnosis-failure]
+    paths: [.github/workflows/ci-diagnosis-demo.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  intentional-java-compile-failure:
+    name: Demo - Missing Java class
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Compile isolated example with an undefined class
+        shell: bash
+        run: |
+          # 在 runner 临时目录编译独立示例，不改项目源码。
+          mkdir -p "$RUNNER_TEMP/myflow-ci-demo"
+          cd "$RUNNER_TEMP/myflow-ci-demo"
+          echo "Intentional failure fixture for MyFlow CI diagnosis; application code is unchanged."
+          cat > DemoCompilationFailure.java <<'JAVA'
+          public class DemoCompilationFailure {
+              public static void main(String[] args) {
+                  MissingService service = new MissingService();
+                  System.out.println(service);
+              }
+          }
+          JAVA
+          # MissingService 未定义，javac 真实返回非零状态，Job 标记为 failure。
+          javac -encoding UTF-8 DemoCompilationFailure.java
