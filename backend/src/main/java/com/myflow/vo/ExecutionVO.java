@@ -1,0 +1,31 @@
+package com.myflow.vo;
+
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+
+import lombok.Data;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** 对外展示的执行摘要，落库时序列化为 JSON。 */
+@Data
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+public class ExecutionVO {
+    private UUID traceId;
+
+    private double durationMs;
+
+    private int modelCalls;
+
+    private int toolRounds;
+
+    private int toolCallsUsed;
+
+    private int toolsExecuted;
+
+    private String finishReason;
+
+    private List<ToolExecutionVO> tools = new ArrayList<>();
+}

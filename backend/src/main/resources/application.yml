@@ -1,0 +1,23 @@
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:8001}
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+spring:
+  application:
+    name: myflow-java
+  config:
+    import: "optional:file:./.env[.properties],optional:file:../.env[.properties]"
+  jackson:
+    default-property-inclusion: always
+springdoc:
+  swagger-ui:
+    path: /docs
+myflow:
+  llm-base-url: ${LLM_BASE_URL:}
+  llm-api-key: ${LLM_API_KEY:}
+  llm-model: ${LLM_MODEL:}
+  github-token: ${GITHUB_TOKEN:}
+  database: ${MYFLOW_DATABASE:data/myflow.sqlite3}

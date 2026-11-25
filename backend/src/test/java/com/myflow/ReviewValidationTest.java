@@ -1,0 +1,84 @@
+package com.myflow;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.myflow.common.*;
+import com.myflow.exception.BusinessException;
+import com.myflow.review.ReviewAnalyzer;
+
+import jakarta.validation.Validation;
+
+import org.junit.jupiter.api.*;
+
+class ReviewValidationTest {
+    private static jakarta.validation.ValidatorFactory factory;
+    private ReviewAnalyzer service;
+
+    @BeforeAll
+    static void open() {
+        factory = Validation.buildDefaultValidatorFactory();
+    }
+
+    @AfterAll
+    static void close() {
+        factory.close();
+    }
+
+    @BeforeEach
+    void setup() {
+        service = new ReviewAnalyzer(null, factory.getValidator());
+    }
+
+    private ObjectNode report() {
+        ObjectNode report = Jsons.obj().put("summary", "需要人工核验的动态执行风险");
+        report.putArray("findings")
+                .add(
+                        Jsons.obj()
+                                .put("severity", "high")
+                                .put("filename", "app.java")
+                                .put("title", "核实输入信任边界")
+                                .put("explanation", "需要判断是否接受不可信输入")
+                                .put("evidence", "eval(input)")
+                                .put("suggestion", "避免执行不可信字符串"));
+        return report;
+    }
+
+    @Test
+    void exactEvidenceIsAccepted() {
+        Assertions.assertEquals(
+                1,
+                service.validateReport(report().toString(), FlowApiTest.context())
+                        .getFindings()
+                        .size());
+    }
+
+    @Test
+    void fabricatedCodeIsRejected() {
+        ObjectNode report = report();
+        ((ObjectNode) report.path("findings").get(0)).put("evidence", "invented()");
+        Assertions.assertThrows(
+                BusinessException.class,
+                () -> service.validateReport(report.toString(), FlowApiTest.context()));
+    }
+
+    @Test
+    void wrongFileAndInvalidSeverityAreRejected() {
+        for (String key : new String[] {"filename", "severity"}) {
+            ObjectNode report = report();
+            ((ObjectNode) report.path("findings").get(0)).put(key, "not-valid");
+            Assertions.assertThrows(
+                    BusinessException.class,
+                    () -> service.validateReport(report.toString(), FlowApiTest.context()));
+        }
+    }
+
+    @Test
+    void extraFieldsAndTrailingJsonAreRejected() {
+        ObjectNode report = report().put("merge_readiness", "approved");
+        Assertions.assertThrows(
+                BusinessException.class,
+                () -> service.validateReport(report.toString(), FlowApiTest.context()));
+        Assertions.assertThrows(
+                BusinessException.class,
+                () -> service.validateReport(report().toString() + " {}", FlowApiTest.context()));
+    }
+}
