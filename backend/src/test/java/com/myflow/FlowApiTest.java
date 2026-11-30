@@ -30,6 +30,7 @@ class FlowApiTest {
     @MockBean ChatModel model;
     @MockBean GitHubTools github;
     @MockBean com.myflow.github.CiEvidenceCollector ciEvidenceCollector;
+    @MockBean com.myflow.github.IssueEvidenceCollector issueEvidenceCollector;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -39,7 +40,7 @@ class FlowApiTest {
 
     @BeforeEach
     void resetMocks() {
-        reset(model, github, ciEvidenceCollector);
+        reset(model, github, ciEvidenceCollector, issueEvidenceCollector);
     }
 
     static ObjectNode text(String value) {
@@ -72,6 +73,17 @@ class FlowApiTest {
         mvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/chat']").exists());
+    }
+
+    @Test
+    void nestedModelItemKeepsPublicJsonNames() throws Exception {
+        mvc.perform(get("/api/models"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.models[0].id").isString())
+                .andExpect(jsonPath("$.data.models[0].display_name").isString())
+                .andExpect(jsonPath("$.data.models[0].supports_thinking").value(false))
+                .andExpect(jsonPath("$.data.models[0].displayName").doesNotExist())
+                .andExpect(jsonPath("$.data.models[0].api_key").doesNotExist());
     }
 
     @Test
@@ -194,6 +206,34 @@ class FlowApiTest {
     }
 
     @Test
+    void sharedFindingKeepsAllFieldsWhenSavedAndRead() throws Exception {
+        when(github.reviewContext(anyString())).thenReturn(context());
+        ObjectNode analysis = Jsons.obj().put("summary", "需要核实动态执行的输入来源");
+        ObjectNode finding =
+                Jsons.obj()
+                        .put("severity", "high")
+                        .put("filename", "app.java")
+                        .put("title", "核实动态执行输入")
+                        .put("explanation", "如果输入不可信，可能存在执行风险")
+                        .put("evidence", "eval(input)")
+                        .put("suggestion", "检查输入来源并限制可执行内容");
+        analysis.putArray("findings").add(finding);
+        when(model.complete(any(), any(), anyBoolean())).thenReturn(text(analysis.toString()));
+
+        JsonNode report =
+                postJson("/api/reviews", "{\"pr_url\":\"https://github.com/o/r/pull/1\"}");
+        Assertions.assertEquals(finding, report.path("findings").get(0));
+        String stored =
+                mvc.perform(get("/api/reviews/" + report.path("review_id").asText()))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        Assertions.assertEquals(finding, Jsons.parse(stored).path("data").path("findings").get(0));
+        verify(model, times(1)).complete(any(), any(), anyBoolean());
+    }
+
+    @Test
     void malformedReviewGetsOnlyOneCorrection() throws Exception {
         when(github.reviewContext(anyString())).thenReturn(context());
         when(model.complete(any(), any(), anyBoolean()))
@@ -275,6 +315,7 @@ class FlowApiTest {
     @Test
     void ciEndpointReturnsInsufficientEvidenceWithoutModelCall() throws Exception {
         var evidence = new com.myflow.vo.CiEvidenceVO();
+        evidence.setSourceUrl("https://github.com/o/r/actions/runs/123/job/456");
         evidence.setLogStatus("unavailable");
         when(ciEvidenceCollector.collect(anyString())).thenReturn(evidence);
         mvc.perform(
@@ -285,8 +326,178 @@ class FlowApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.diagnosis_status").value("insufficient_evidence"))
+                .andExpect(jsonPath("$.data.report_saved").value(true))
+                .andExpect(jsonPath("$.data.diagnosis_id").isString())
                 .andExpect(jsonPath("$.data.model_calls").value(0));
         verifyNoInteractions(model);
+    }
+
+    @Test
+    void ciReportsArePagedAndFilteredWithoutCallingGithubOrModelAgain() throws Exception {
+        String jobA = "https://github.com/o/history/actions/runs/11111/job/22222";
+        String jobB = "https://github.com/o/history/actions/runs/11111/job/33333";
+        var evidence = new com.myflow.vo.CiEvidenceVO();
+        evidence.setSourceUrl(jobA);
+        evidence.setHeadSha("a".repeat(40));
+        evidence.setLogStatus("available");
+        var excerpt = new com.myflow.vo.CiEvidenceVO.Excerpt();
+        excerpt.setId("E1");
+        excerpt.setStartLine(1);
+        excerpt.setText("error: cannot find symbol");
+        evidence.getExcerpts().add(excerpt);
+        when(ciEvidenceCollector.collect(jobA)).thenReturn(evidence);
+        when(model.complete(any(), any(), anyBoolean()))
+                .thenReturn(
+                        text(
+                                "{\"summary\":\"编译错误\",\"hypotheses\":[{\"cause\":\"符号不可解析\",\"evidence_id\":\"E1\",\"evidence_quote\":\"cannot"
+                                    + " find symbol\",\"suggestion\":\"检查类定义和导入\"}]}"));
+        JsonNode first = postJson("/api/ci/diagnoses", Jsons.obj().put("job_url", jobA).toString());
+        JsonNode second =
+                postJson("/api/ci/diagnoses", Jsons.obj().put("job_url", jobA).toString());
+        Assertions.assertNotEquals(first.path("diagnosis_id"), second.path("diagnosis_id"));
+        var other = new com.myflow.vo.CiEvidenceVO();
+        other.setSourceUrl(jobB);
+        when(ciEvidenceCollector.collect(jobB)).thenReturn(other);
+        postJson("/api/ci/diagnoses", Jsons.obj().put("job_url", jobB).toString());
+        verify(model, times(2)).complete(any(), any(), anyBoolean());
+        clearInvocations(model, ciEvidenceCollector);
+
+        mvc.perform(get("/api/ci/diagnoses").param("job_url", jobA + "/").param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(
+                        jsonPath("$.data.items[0].diagnosis_id")
+                                .value(second.path("diagnosis_id").asText()));
+        mvc.perform(
+                        get("/api/ci/diagnoses")
+                                .param("job_url", jobA)
+                                .param("limit", "1")
+                                .param("offset", "1"))
+                .andExpect(status().isOk())
+                .andExpect(
+                        jsonPath("$.data.items[0].diagnosis_id")
+                                .value(first.path("diagnosis_id").asText()));
+        String stored =
+                mvc.perform(get("/api/ci/diagnoses/" + first.path("diagnosis_id").asText()))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        Assertions.assertEquals(first, Jsons.parse(stored).path("data"));
+        // 返回的 model_calls 是生成报告时的历史用量，不代表本次 GET 又调用了模型。
+        verifyNoInteractions(model, ciEvidenceCollector);
+    }
+
+    @Test
+    void ciHistoryRejectsInvalidParametersAndMissingIds() throws Exception {
+        mvc.perform(get("/api/ci/diagnoses?limit=51")).andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/ci/diagnoses?offset=-1")).andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/ci/diagnoses").param("job_url", "https://example.com/job/1"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/ci/diagnoses/not-a-uuid"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/ci/diagnoses/" + UUID.randomUUID()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.success").value(false));
+        verifyNoInteractions(model, ciEvidenceCollector);
+    }
+
+    @Test
+    void issueReportsPersistAndHistoryDoesNotCallUpstream() throws Exception {
+        var evidence = IssueTriageTest.evidence();
+        when(issueEvidenceCollector.collect(anyString())).thenReturn(evidence);
+        when(model.complete(any(), any(), anyBoolean()))
+                .thenReturn(text(IssueTriageTest.analysis().toString()));
+        String request = Jsons.obj().put("issue_url", evidence.getSourceUrl()).toString();
+        JsonNode first = postJson("/api/issues/triages", request);
+        JsonNode second = postJson("/api/issues/triages", request);
+        Assertions.assertTrue(first.path("report_saved").asBoolean());
+        Assertions.assertNotEquals(first.path("triage_id"), second.path("triage_id"));
+        clearInvocations(model, issueEvidenceCollector);
+        mvc.perform(
+                        get("/api/issues/triages")
+                                .param("issue_url", evidence.getSourceUrl() + "/")
+                                .param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(
+                        jsonPath("$.data.items[0].triage_id")
+                                .value(second.path("triage_id").asText()));
+        mvc.perform(
+                        get("/api/issues/triages")
+                                .param("issue_url", evidence.getSourceUrl())
+                                .param("limit", "1")
+                                .param("offset", "1"))
+                .andExpect(status().isOk())
+                .andExpect(
+                        jsonPath("$.data.items[0].triage_id")
+                                .value(first.path("triage_id").asText()));
+        mvc.perform(
+                        get("/api/issues/triages")
+                                .param("issue_url", "https://github.com/o/other/issues/12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
+        String stored =
+                mvc.perform(get("/api/issues/triages/" + first.path("triage_id").asText()))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        Assertions.assertEquals(first, Jsons.parse(stored).path("data"));
+        verifyNoInteractions(model, issueEvidenceCollector);
+    }
+
+    @Test
+    void issueEndpointChecksInputAndMissingReports() throws Exception {
+        mvc.perform(
+                        post("/api/issues/triages")
+                                .contentType("application/json")
+                                .content("{\"issue_url\":\" \"}"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/issues/triages?limit=51"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/issues/triages?offset=-1"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(
+                        get("/api/issues/triages")
+                                .param("issue_url", "https://evil.test/o/r/issues/12"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/issues/triages/not-a-uuid"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/issues/triages/" + UUID.randomUUID()))
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(model, issueEvidenceCollector);
+    }
+
+    @Test
+    void chatAgentCanUseIssueToolWithoutCreatingTriageReports() throws Exception {
+        when(issueEvidenceCollector.collect(anyString())).thenReturn(IssueTriageTest.evidence());
+        ObjectNode response = tool("issue-1");
+        ((ObjectNode) response.path("tool_calls").get(0).path("function"))
+                .put("name", "get_github_issue")
+                .put("arguments", "{\"issue_url\":\"https://github.com/o/r/issues/12\"}");
+        when(model.complete(any(), any(), anyBoolean()))
+                .thenReturn(response, text("已取得 Issue，影响范围需要补充"));
+        // 图只执行采集工具；独立分诊报告数量不能因此增加。
+        String before =
+                mvc.perform(get("/api/issues/triages"))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        JsonNode result = postJson("/api/chat", "{\"message\":\"查询这个 Issue\"}");
+        String after =
+                mvc.perform(get("/api/issues/triages"))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        Assertions.assertEquals(
+                Jsons.parse(before).path("data").path("total"),
+                Jsons.parse(after).path("data").path("total"));
+        Assertions.assertEquals(
+                "get_github_issue",
+                result.path("execution").path("tools").get(0).path("tool_name").asText());
+        verify(issueEvidenceCollector, times(1)).collect(anyString());
     }
 
     @Test

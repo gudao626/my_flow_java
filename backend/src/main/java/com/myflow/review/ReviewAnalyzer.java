@@ -6,11 +6,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.myflow.common.Jsons;
-import com.myflow.dto.FindingDTO;
 import com.myflow.dto.ModelReviewDTO;
 import com.myflow.exception.BusinessException;
 import com.myflow.llm.ChatModel;
 import com.myflow.llm.OpenAiCompatibleModel;
+import com.myflow.vo.ReviewReportVO;
 
 import jakarta.validation.Validator;
 
@@ -60,7 +60,7 @@ public class ReviewAnalyzer {
             patches.put(file.path("filename").asText(), file.path("patch"));
         }
         for (int index = 0; index < review.getFindings().size(); index++) {
-            FindingDTO finding = review.getFindings().get(index);
+            ReviewReportVO.Finding finding = review.getFindings().get(index);
             JsonNode patch = patches.get(finding.getFilename());
             if (patch == null) {
                 throw new BusinessException(

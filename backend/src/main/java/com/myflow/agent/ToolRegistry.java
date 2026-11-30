@@ -6,6 +6,7 @@ import com.myflow.common.*;
 import com.myflow.exception.BusinessException;
 import com.myflow.github.CiEvidenceCollector;
 import com.myflow.github.GitHubTools;
+import com.myflow.github.IssueEvidenceCollector;
 
 import org.springframework.stereotype.Component;
 
@@ -17,11 +18,21 @@ import java.util.*;
 public class ToolRegistry {
     private final GitHubTools github;
     private final CiEvidenceCollector ciEvidenceCollector;
+    private final IssueEvidenceCollector issueEvidenceCollector;
     private final ArrayNode definitions = Jsons.arr();
 
-    public ToolRegistry(GitHubTools github, CiEvidenceCollector ciEvidenceCollector) {
+    public ToolRegistry(
+            GitHubTools github,
+            CiEvidenceCollector ciEvidenceCollector,
+            IssueEvidenceCollector issueEvidenceCollector) {
         this.github = github;
         this.ciEvidenceCollector = ciEvidenceCollector;
+        this.issueEvidenceCollector = issueEvidenceCollector;
+        add(
+                "get_github_issue",
+                "Read one GitHub Issue's sanitized title, body evidence, labels and current"
+                    + " assignees. Supply issue_url, not PR URL.",
+                "issue_url");
         add(
                 "get_github_ci_job",
                 "Read one GitHub Actions Job's metadata and bounded sanitized failure log excerpts."
@@ -88,6 +99,13 @@ public class ToolRegistry {
             if (arguments.size() != 1 || !arguments.path("job_url").isTextual())
                 throw new BusinessException(502, "Expected only a job_url string");
             return Jsons.write(ciEvidenceCollector.collect(arguments.path("job_url").asText()));
+        }
+        if ("get_github_issue".equals(name)) {
+            if (arguments.size() != 1 || !arguments.path("issue_url").isTextual())
+                throw new BusinessException(502, "Expected only an issue_url string");
+            // 工具只采集事实，不嵌套调用模型，也不自动生成独立分诊报告。
+            return Jsons.write(
+                    issueEvidenceCollector.collect(arguments.path("issue_url").asText()));
         }
         if (arguments.size() != 1 || !arguments.path("pr_url").isTextual())
             throw new BusinessException(502, "Expected only a pr_url string");

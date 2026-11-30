@@ -51,7 +51,16 @@ class StorageTest {
                         .put("tool_rounds", 0)
                         .put("tool_calls_used", 0)
                         .put("tools_executed", 0)
-                        .set("tools", Jsons.arr())
+                        .set(
+                                "tools",
+                                Jsons.arr()
+                                        .add(
+                                                Jsons.obj()
+                                                        .put("round", 1)
+                                                        .put("tool_name", "get_utc_time")
+                                                        .put("status", "success")
+                                                        .put("cached", false)
+                                                        .put("duration_ms", 2.5)))
                         .toString();
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement statement =
@@ -65,6 +74,11 @@ class StorageTest {
         ExecutionVO result = executionService.getExecution(id);
         Assertions.assertEquals(id, result.getTraceId());
         Assertions.assertEquals(1, result.getModelCalls());
+        // 历史 JSON 的非空工具列表在子类合并后仍能读取，字段命名保持 snake_case。
+        Assertions.assertEquals("get_utc_time", result.getTools().get(0).getToolName());
+        Assertions.assertEquals(2.5, result.getTools().get(0).getDurationMs());
+        Assertions.assertEquals(
+                Jsons.parse(payload).path("tools"), Jsons.parse(Jsons.write(result)).path("tools"));
         Assertions.assertTrue(
                 executionService.queryPage(50, 0, "completed").getItems().stream()
                         .anyMatch(item -> id.equals(item.getTraceId())));

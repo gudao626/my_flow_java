@@ -90,7 +90,7 @@ public class ChatServiceImpl implements IChatService {
         for (JsonNode event : state.path("tool_events")) {
             execution
                     .getTools()
-                    .add(Jsons.MAPPER.convertValue(event, com.myflow.vo.ToolExecutionVO.class));
+                    .add(Jsons.MAPPER.convertValue(event, ExecutionVO.ToolExecution.class));
             if (!event.path("cached").asBoolean()
                     && !"budget_exhausted".equals(event.path("status").asText())) {
                 execution.setToolsExecuted(execution.getToolsExecuted() + 1);

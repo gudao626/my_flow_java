@@ -1,5 +1,7 @@
 package com.myflow.dto;
 
+import com.myflow.vo.ReviewReportVO.Finding;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -18,5 +20,6 @@ public class ModelReviewDTO {
 
     @NotNull
     @Size(max = 10)
-    private List<@NotNull @Valid FindingDTO> findings;
+    // 只共用问题条目，不接受模型填写完整 ReviewReportVO。
+    private List<@NotNull @Valid Finding> findings;
 }

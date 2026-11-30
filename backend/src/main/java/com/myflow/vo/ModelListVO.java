@@ -12,5 +12,17 @@ import java.util.List;
 @Data
 @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 public class ModelListVO {
-    private List<ModelInfoVO> models = new ArrayList<>();
+    private List<ModelInfo> models = new ArrayList<>();
+
+    /** 仅用于 models 列表的子项，放在父类中便于一起阅读，不单独建文件。 */
+    @Data
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public static class ModelInfo {
+        private String id;
+        private String name;
+        private String model;
+        private String displayName;
+        private String description;
+        private boolean supportsThinking;
+    }
 }

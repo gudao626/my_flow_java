@@ -6,8 +6,9 @@
 - 前端可直接代为实现，仍使用浏览器需要的 TypeScript/React，不用 Java 重写浏览器界面。
 - 保留 snake_case API 字段。私密配置保存在根目录 .env，禁止打印或提交密钥。
 - D:/Codex_code/my_git_flow 是迁移前版本，后续默认只改本目录，不回写 Python 后端。
-- 已实现单个 Actions Job 的基础日志诊断；不声称完整实现 DevFlow：Issue、跨 Job/PR 的 CI 关联、RAG、Planner/Observer 多 Agent 等仍需迭代。
+- 已实现单个 Actions Job 的日志诊断与单 Issue 基础分诊，均有独立报告持久化、分页、来源链接筛选。聊天工具只采集证据，不自动创建独立报告。不声称完整实现 DevFlow：Issue 评论/代码关联与人员推荐、跨 Job/PR 的 CI 关联、RAG、Planner/Observer 多 Agent 等仍需迭代。
 - 自动化验证由开发助手负责，不因用户不熟悉测试而省略关键验证。
 - 按黑马点评常见风格组织代码：controller、service/I*Service、service/impl、mapper、entity、dto、vo、exception、utils。
 - 数据持久化使用 MyBatis-Plus。JavaBean 使用 Lombok，业务接口尽量返回明确 VO，模型/GitHub 协议边界可以使用 JsonNode。
 - Java HTTP 响应统一 Result(success,errorMsg,data,total)，业务对象字段保留 snake_case；Next.js 代理统一拆出 data。
+- 避免为相同字段重复建 DTO/VO。仅属于父对象的简单子项优先用 static 内部类；完整请求、模型输出、响应报告和数据库实体仍按职责区分。

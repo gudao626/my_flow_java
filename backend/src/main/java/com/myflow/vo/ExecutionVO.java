@@ -27,5 +27,16 @@ public class ExecutionVO {
 
     private String finishReason;
 
-    private List<ToolExecutionVO> tools = new ArrayList<>();
+    private List<ToolExecution> tools = new ArrayList<>();
+
+    /** 一次执行中的工具调用摘要，只属于执行记录，因此与父类放在同一文件。 */
+    @Data
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public static class ToolExecution {
+        private int round;
+        private String toolName;
+        private String status;
+        private boolean cached;
+        private double durationMs;
+    }
 }

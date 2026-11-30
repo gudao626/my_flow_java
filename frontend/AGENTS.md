@@ -91,9 +91,21 @@ src/
 
 ## Contributing
 
+`/issue-triage` uses `/api/local-issues` to generate structured Issue reports and
+read persisted history/details. Display category, priority and complexity with their
+evidence references; unknown is a valid result, not an error. Existing assignees are
+GitHub metadata, not model recommendations. Never imply automatic Issue changes.
+Keep report_saved separate from triage_status and preserve reports on history refresh
+failure. History GET never calls the model or GitHub. analysis can be null when evidence
+is insufficient. All model/Issue text is rendered as escaped text, never raw HTML.
+
 `/ci-debug` displays a single Actions Job diagnosis through `/api/local-ci`.
-The proxy unwraps Java Result like the other pages. CI diagnoses currently have
-no persistence; never imply the diagnosis was saved or automatically executed fixes.
+The proxy unwraps Java Result like the other pages. Normal CI diagnosis results are
+persisted in ci_diagnoses; report_saved and warnings must be displayed independently
+of diagnosis status. GET proxies paginated history (optional job_url filter) and
+diagnosis_id details; history reads never call the model or GitHub. Preserve a
+generated report if refreshing history fails; never retry POST automatically.
+Only claim saved when report_saved is true. Reports never execute fixes.
 
 The `/pr-review` page displays structured findings, evidence, CI and limitations.
 Its fixed `/api/local-review` proxy calls Java Spring Boot `/api/reviews`. Reports are

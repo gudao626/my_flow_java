@@ -3,6 +3,7 @@ package com.myflow.github;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.myflow.config.FlowConfig;
 import com.myflow.exception.BusinessException;
+import com.myflow.utils.TextSanitizer;
 import com.myflow.vo.CiEvidenceVO;
 
 import lombok.RequiredArgsConstructor;
@@ -103,13 +104,7 @@ public class CiEvidenceCollector {
     }
 
     String redact(String text) {
-        String result = text.replaceAll("\\x1B\\[[0-?]*[ -/]*[@-~]", "");
-        for (String secret : List.of(config.githubToken, config.llmApiKey))
-            if (!secret.isBlank()) result = result.replace(secret, "[REDACTED]");
-        return result.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._-]+", "$1[REDACTED]")
-                .replaceAll(
-                        "(gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+)",
-                        "[REDACTED]");
+        return TextSanitizer.redact(text, config);
     }
 
     public static List<CiEvidenceVO.Excerpt> extract(String text) {

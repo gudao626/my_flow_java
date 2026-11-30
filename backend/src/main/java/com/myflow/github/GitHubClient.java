@@ -25,7 +25,7 @@ public class GitHubClient {
 
     public Result get(String path) {
         try {
-            // 目标主机固定。工具参数只能描述 PR，不能指定任意网络地址。
+            // 目标主机固定。工具参数只能描述 GitHub 对象，不能指定任意网络地址。
             var builder =
                     HttpRequest.newBuilder(URI.create("https://api.github.com" + path))
                             .timeout(Duration.ofSeconds(10))

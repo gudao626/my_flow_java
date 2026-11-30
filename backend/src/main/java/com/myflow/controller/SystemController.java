@@ -2,7 +2,6 @@ package com.myflow.controller;
 
 import com.myflow.config.FlowConfig;
 import com.myflow.dto.Result;
-import com.myflow.vo.ModelInfoVO;
 import com.myflow.vo.ModelListVO;
 
 import lombok.RequiredArgsConstructor;
@@ -24,7 +23,7 @@ public class SystemController {
 
     @GetMapping("/api/models")
     public Result<ModelListVO> models() {
-        ModelInfoVO model = new ModelInfoVO();
+        ModelListVO.ModelInfo model = new ModelListVO.ModelInfo();
         model.setId(config.llmModel.isBlank() ? "unconfigured" : config.llmModel);
         model.setName(config.llmModel);
         model.setModel(config.llmModel);

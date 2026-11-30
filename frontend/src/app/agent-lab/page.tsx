@@ -74,6 +74,7 @@ export default function AgentLab() {
           <p className="mt-2 text-sm text-slate-600">发送独立任务，查看工具处理记录和已保存的执行历史。</p>
           <Link href="/pr-review" className="mt-3 inline-block text-sm font-medium text-indigo-600">进入结构化 PR 审查 →</Link>
           <Link href="/ci-debug" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 CI 日志诊断 →</Link>
+          <Link href="/issue-triage" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 Issue 智能分诊 →</Link>
         </header>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">{error}</p>}
         <div className="grid gap-6 lg:grid-cols-2">

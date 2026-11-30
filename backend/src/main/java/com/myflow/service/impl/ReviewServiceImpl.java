@@ -15,13 +15,11 @@ import com.myflow.review.ReviewAnalyzer;
 import com.myflow.service.IReviewService;
 import com.myflow.utils.PageUtils;
 import com.myflow.vo.PageVO;
-import com.myflow.vo.ReviewFindingVO;
 import com.myflow.vo.ReviewReportVO;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.beans.BeanUtils;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -68,14 +66,8 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
         report.setSummary(analysis.getReview().getSummary());
         report.setModelCalls(analysis.getModelCalls());
         report.setDurationMs(ChatGraph.elapsed(started));
-        analysis.getReview()
-                .getFindings()
-                .forEach(
-                        finding -> {
-                            ReviewFindingVO view = new ReviewFindingVO();
-                            BeanUtils.copyProperties(finding, view);
-                            report.getFindings().add(view);
-                        });
+        // 模型条目已通过字段和代码引用校验，与页面共用类型，无需 BeanUtils 复制。
+        report.getFindings().addAll(analysis.getReview().getFindings());
         report.getLimitations().add("版本仅进行查询前后核验，不是原子快照；报告不判断是否可以合并。");
         report.getLimitations().add("仅审查返回差异，未读取完整仓库、运行代码或证明问题一定存在。");
         if (!"available".equals(context.path("files").path("status").asText())) {

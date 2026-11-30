@@ -42,6 +42,27 @@ CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY, source_url TEXT, finish_reason TEXT, payload TEXT NOT NULL
 )
 """);
+            // 增量建表：原来的聊天执行记录、PR 报告不受影响。
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS ci_diagnoses (
+    id TEXT PRIMARY KEY, source_url TEXT NOT NULL, head_sha TEXT,
+    diagnosis_status TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+)
+""");
+            statement.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_ci_diagnoses_source ON"
+                            + " ci_diagnoses(source_url)");
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS issue_triages (
+    id TEXT PRIMARY KEY, source_url TEXT NOT NULL, triage_status TEXT NOT NULL,
+    issue_updated_at TEXT, created_at TEXT NOT NULL, payload TEXT NOT NULL
+)
+""");
+            statement.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_issue_triages_source ON"
+                        + " issue_triages(source_url)");
         }
         return dataSource;
     }

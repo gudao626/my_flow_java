@@ -3,6 +3,11 @@ package com.myflow.vo;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+
 import lombok.Data;
 
 import java.util.ArrayList;
@@ -27,7 +32,7 @@ public class ReviewReportVO {
 
     private String summary;
 
-    private List<ReviewFindingVO> findings = new ArrayList<>();
+    private List<Finding> findings = new ArrayList<>();
 
     private List<String> limitations = new ArrayList<>();
 
@@ -40,4 +45,32 @@ public class ReviewReportVO {
     private boolean reportSaved;
 
     private List<String> warnings = new ArrayList<>();
+
+    /** 模型输出与页面展示共用的问题条目，避免两份相同字段和逐字段转换。 ModelReviewDTO 通过 @Valid 校验本类；完整报告的 SHA、CI 等事实仍由后端填写。 */
+    @Data
+    public static class Finding {
+        @NotNull
+        @Pattern(regexp = "high|medium|low")
+        private String severity;
+
+        @NotBlank
+        @Size(max = 1000)
+        private String filename;
+
+        @NotBlank
+        @Size(max = 200)
+        private String title;
+
+        @NotBlank
+        @Size(max = 2000)
+        private String explanation;
+
+        @NotBlank
+        @Size(min = 3, max = 1000)
+        private String evidence;
+
+        @NotBlank
+        @Size(max = 2000)
+        private String suggestion;
+    }
 }
