@@ -65,10 +65,55 @@ async function checkRoute({ file, endpoint, key, idKey, sample }) {
   }
 }
 
+async function checkKnowledge() {
+  const backend = loadTs("src/server/java-backend.ts");
+  const route = loadTs("src/app/api/local-knowledge/route.ts", { "@/server/java-backend": backend });
+  const originalFetch = global.fetch;
+  const calls = [];
+  global.fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ success: true, data: { status: "matched" } }); };
+  try {
+    const get = (query) => route.GET(new Request(`http://localhost/api/local-knowledge?${query}`));
+    assert.equal((await get("document_id=invalid")).status, 400);
+    assert.equal(calls.length, 0);
+    const response = await get(new URLSearchParams({ action: "search", q: "启动后端 & port", limit: "5" }));
+    assert.deepEqual(await response.json(), { status: "matched" });
+    assert.equal(new URL(calls.at(-1).url).pathname, "/api/knowledge/search");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("q"), "启动后端 & port");
+    await get("limit=5&offset=10");
+    assert.equal(new URL(calls.at(-1).url).pathname, "/api/knowledge/documents");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("offset"), "10");
+    const id = "11111111-1111-4111-8111-111111111111";
+    await get(`document_id=${id}`);
+    assert.equal(new URL(calls.at(-1).url).pathname, `/api/knowledge/documents/${id}`);
+    const post = (body) => route.POST(new Request("http://localhost/api/local-knowledge", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }));
+    const before = calls.length;
+    assert.equal((await post(null)).status, 400);
+    assert.equal((await post({ title: "x", source_ref: "docs/x.md", content: " " })).status, 400);
+    assert.equal(calls.length, before);
+    const body = { title: "开发说明", source_ref: "docs/x.md", content: "后端监听8001" };
+    await post(body);
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body), body);
+    const activate = (body) => route.POST(new Request("http://localhost/api/local-knowledge?action=activate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }));
+    const beforeActivate = calls.length;
+    assert.equal((await activate({ document_id: "invalid" })).status, 400);
+    assert.equal(calls.length, beforeActivate);
+    await activate({ document_id: id, source_ref: "browser-cannot-choose-source" });
+    assert.equal(new URL(calls.at(-1).url).pathname, `/api/knowledge/documents/${id}/activate`);
+    assert.equal(calls.at(-1).init.method, "POST");
+    assert.equal(calls.at(-1).init.body, undefined);
+    console.log("Knowledge proxy checks passed: import validation, search encoding, list, detail, Result unwrap.");
+  } finally { global.fetch = originalFetch; }
+}
+
 async function main() {
   await checkRoute({ file: "src/app/api/local-ci/route.ts", endpoint: "/api/ci/diagnoses",
     key: "job_url", idKey: "diagnosis_id", sample: "https://github.com/o/r/actions/runs/1/job/2" });
   await checkRoute({ file: "src/app/api/local-issues/route.ts", endpoint: "/api/issues/triages",
     key: "issue_url", idKey: "triage_id", sample: "https://github.com/o/r/issues/12" });
+  await checkKnowledge();
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

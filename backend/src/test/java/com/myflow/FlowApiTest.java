@@ -31,6 +31,7 @@ class FlowApiTest {
     @MockBean GitHubTools github;
     @MockBean com.myflow.github.CiEvidenceCollector ciEvidenceCollector;
     @MockBean com.myflow.github.IssueEvidenceCollector issueEvidenceCollector;
+    @Autowired com.myflow.service.IKnowledgeService knowledgeService;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -63,6 +64,77 @@ class FlowApiTest {
                         .getResponse()
                         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         return Jsons.parse(response).path("data");
+    }
+
+    @Test
+    void knowledgeImportSearchAndAgentToolUseRealIndex() throws Exception {
+        JsonNode document =
+                postJson(
+                        "/api/knowledge/documents",
+                        "{\"title\":\"项目约定\",\"source_ref\":\"docs/guide.md\",\"content\":\"heliosprotocol"
+                            + " 后端端口为 8001。\"}");
+        mvc.perform(get("/api/knowledge/search").param("q", "heliosprotocol"))
+                .andExpect(status().isOk())
+                .andExpect(
+                        jsonPath("$.data.hits[0].document_id")
+                                .value(document.path("document_id").asText()));
+        mvc.perform(get("/api/knowledge/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].content").doesNotExist());
+        mvc.perform(get("/api/knowledge/documents/" + document.path("document_id").asText()))
+                .andExpect(status().isOk());
+        ObjectNode response = tool("knowledge-1");
+        ((ObjectNode) response.path("tool_calls").get(0).path("function"))
+                .put("name", "search_knowledge")
+                .put("arguments", "{\"query\":\"heliosprotocol\"}");
+        when(model.complete(any(), any(), anyBoolean()))
+                .thenReturn(response, text("依据文档，端口为 8001。"));
+        JsonNode answer = postJson("/api/chat", "{\"message\":\"查询项目后端端口\"}");
+        Assertions.assertEquals(
+                "search_knowledge",
+                answer.path("execution").path("tools").get(0).path("tool_name").asText());
+        verify(model, times(2)).complete(any(), any(), anyBoolean());
+        verifyNoInteractions(github, ciEvidenceCollector, issueEvidenceCollector);
+    }
+
+    @Test
+    void knowledgeEndpointsValidateInputsWithoutModelCalls() throws Exception {
+        mvc.perform(get("/api/knowledge/search")).andExpect(status().isUnprocessableEntity());
+        mvc.perform(post("/api/knowledge/documents").contentType("application/json").content("{}"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/knowledge/search").param("q", "***"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/knowledge/documents?limit=51"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/knowledge/documents/not-a-uuid"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/knowledge/documents/" + UUID.randomUUID()))
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void knowledgeActivationEndpointChangesCurrentWithoutCallingModel() throws Exception {
+        var request = KnowledgeTest.request("endpointoldversion");
+        request.setSourceRef("endpoint-" + UUID.randomUUID());
+        var first = knowledgeService.importDocument(request);
+        request.setContent("endpointnewversion");
+        var second = knowledgeService.importDocument(request);
+        mvc.perform(post("/api/knowledge/documents/" + first.getDocumentId() + "/activate"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(true));
+        mvc.perform(get("/api/knowledge/search").param("q", "endpointnewversion"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hits.length()").value(0))
+                .andExpect(jsonPath("$.data.active_versions_only").value(true));
+        mvc.perform(get("/api/knowledge/documents/" + second.getDocumentId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(false));
+        mvc.perform(post("/api/knowledge/documents/" + UUID.randomUUID() + "/activate"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/knowledge/documents/not-a-uuid/activate"))
+                .andExpect(status().isUnprocessableEntity());
+        verifyNoInteractions(model, github, ciEvidenceCollector, issueEvidenceCollector);
     }
 
     @Test

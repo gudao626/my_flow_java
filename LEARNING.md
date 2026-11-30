@@ -269,7 +269,7 @@ Result.total 是兼容常见返回结构的预留字段；当前分页总数以 
 可以表述为：使用 Spring Boot + MyBatis-Plus 分层实现研发协作 Agent，LangGraph4j 负责有预算的工具循环，结构化报告经过字段与引用校验，执行记录和报告分别持久化，辅助存储故障采用显式降级。
 
 不要把当前单 Agent 工具循环称为已完成多 Agent。已实现单 Job CI 日志诊断、基础 Issue 分诊及独立报告历史；Issue 评论/代码关联与人员推荐、RAG、Planner/Observer、长期记忆和安全写入仍在后续路线中。
-后续优先：项目知识检索 → 跨对象证据关联 → 多 Agent 编排 → 人工确认草稿 → 评估与部署。
+已补上基础词法知识检索、当前版本管理和聊天工具；后续优先：检索质量评估 → 跨对象证据关联 → 多 Agent 编排 → 人工确认草稿 → 评估与部署。
 
 ## 14. 新增：CI 日志诊断怎么读
 
@@ -520,3 +520,191 @@ GET 列表和详情只读取数据库，不访问 GitHub 或模型。列表分�
 5. 阅读练习：找到 validateDecision，解释为什么引用存在不代表优先级建议一定正确。小修改练习：把正文上限从 8000 调成 4000，阅读 truncation 标记和 limitation 是如何生成的；无需写测试。
 
 面试表达：基于 Spring Boot 实现证据驱动的 Issue 分诊，事实与模型分析分离，对分类、优先级、复杂度进行字段、枚举和引用校验；支持有限纠正、显式 unknown、报告持久化与只读历史，并把同一采集能力注册为聊天 Agent 工具。不要把它表述为已实现自动分配人员或多 Agent 协作。
+
+## 17. 项目知识检索：让 Agent 先查文档，再回答
+
+### 17.1 这一步实现到哪里
+
+之前 Agent 的工具主要查询 GitHub。现在新增本地知识库：手工导入文本 → 脱敏 → 分段 → 索引 → 检索 → 把原文返回给聊天模型。它是基于词法检索的问答基础，不要求新增 Embedding 服务或向量数据库。
+
+当前没有自动同步仓库文档、向量语义召回、重排模型、答案引用强校验或完整 RAG 评估。当前版本管理在第 18 节实现。PR/CI/Issue 的固定分析流程也不会自动查询知识库；本步骤先接入聊天 Graph。
+
+### 17.2 按三条链路阅读
+
+```text
+导入（固定流程，不调用模型）
+POST /api/knowledge/documents
+  → KnowledgeController → KnowledgeServiceImpl.importDocument
+  → 脱敏并统一换行 → 版本哈希、稳定 ID → KnowledgeText.split
+  → knowledge_documents + knowledge_chunks + knowledge_fts，在同一事务中提交
+
+页面检索（固定流程，不调用模型）
+GET /api/knowledge/search?q=启动后端
+  → KnowledgeText.terms → 生成安全 MATCH 表达式
+  → KnowledgeChunkMapper.search → FTS5 + BM25 → 带来源的片段
+
+聊天问答（进入现有 Graph）
+POST /api/chat
+  → ChatGraph.call_model：模型选择 search_knowledge
+  → run_tool → ToolRegistry → KnowledgeServiceImpl.search
+  → 原文片段作为工具结果交回模型 → 模型组织回答
+```
+
+先 Ctrl+P 打开 KnowledgeServiceImpl.java，依次读 importDocument、search，再看 KnowledgeText 和两个 Mapper。工具本身不调用模型；没有额外的嵌套 Agent。
+
+### 17.3 导入的是什么
+
+请求只有 title、source_ref、content。前端可以读取本机 UTF-8 Markdown/TXT 文件，把文本放进请求；也可直接粘贴正文。Java 不根据 source_ref 读取文件或下载网页，source_ref 只是用户填写的来源标签。
+
+正文最多 60000 个 Java 字符。程序基础脱敏并将 CRLF/CR 转成 LF，再计算 SHA-256。这个 content_hash 标识导入的脱敏文本版本，不是 Git commit SHA，也不证明来源标签真实。
+
+相同标题、来源标签和脱敏正文得到相同文档 ID；INSERT OR IGNORE 避免重复建立片段和索引。正文变化得到新文档记录，旧版本继续保留。第 18 节增加版本指针后，同一来源只检索当前版，历史版仍能查看和切回。
+
+### 17.4 为什么分段并保留重叠
+
+CHUNK_SIZE=1200、OVERLAP=200，单位是 Java UTF-16 字符；边界会避开拆断表情等代理对。通常一个片段是第 0～1200 字符，下一个从第 1000 字符附近继续。相邻片段保留上下文，减少错误说明或定义在边界被切断后的信息丢失。
+
+每个片段存 document_id、chunk_index、start_line、end_line、content。片段原文来自脱敏后的正文子串，没有让模型改写。行号按统一换行后的版本计算，可能从一行的中间开始/结束；不是原文件未经处理的字节偏移。
+
+1200/200 是当前工程参数，不是经过检索评估证明的最优值。重叠会增加存储和模型上下文，命中片段也可能包含重复信息。
+
+### 17.5 三种表分别解决什么
+
+| 表 | 保存内容 | 用途 |
+|---|---|---|
+| knowledge_documents | 标题、来源、版本哈希、完整脱敏正文、片段数 | 文档详情与版本定位 |
+| knowledge_chunks | 分段原文和行号 | 命中后返回可核对证据 |
+| knowledge_fts | 片段 ID、预处理后的检索词 | 全文倒排索引和 BM25 排序 |
+
+前两张是普通表，第三张是 SQLite FTS5 虚拟表。并不是用 SQL LIKE 扫描所有文档。KnowledgeDocument.Chunk 是放在同一文件里的静态子实体，对应另一张表，两个 Mapper 分别负责文档和片段/索引。
+
+importDocument 上的 @Transactional 保证全部提交或全部回滚。索引写入一半失败时，不能留下只有元数据但搜不到正文的半成品。这里可以用事务，因为全部是本地数据库操作，没有等待外部模型或 GitHub。
+
+### 17.6 中文和英文怎么检索
+
+索引和查询使用同一套分词。中文连续文本按重叠双字词处理，例如“启动后端”生成“启动、动后、后端”；英文与代码标识符按词提取并转小写。索引保留重复词，用于词频统计；查询去重、最多取前 16 个词，以 OR 组合，允许部分关键词命中。
+
+这能支持简单的中文关键词检索，但不是专业中文分词器。单字、同义词或改写问题可能不能命中；提问时用简短、贴近正文的关键词。标题是元数据，当前全文索引只覆盖正文片段。
+
+SQL 使用 #{expression} 参数绑定，同时每个 FTS 查询词加引号，用户写的运算符不会直接成为 MATCH 表达式语法。
+
+BM25 根据词频、词在语料中的区分度、片段长度等做相关性排序。SQLite FTS5 中 rank 越小越靠前；它不是回答正确率或置信度。可以阅读 [SQLite FTS5 文档](https://www.sqlite.org/fts5.html#the_bm25_function)。
+
+### 17.7 返回的证据如何定位
+
+每个 Hit 返回 document_id、content_hash、source_ref、chunk_index、start_line/end_line、content，以及 citation_id，形式为 K:文档UUID:片段编号。
+
+文档 ID 和哈希定位版本，行号缩小阅读范围，content 是本次真正提供给模型的原文。系统提示词要求模型引用这些字段，但当前没有对聊天答案做程序强制校验。不能把“检索返回了来源”说成“模型每句话都已经证据校验”。
+
+search 的 status=empty 表示词法未命中，不代表知识库一定没有相关信息。工具和页面检索均不消耗模型额度；通过聊天回答仍使用已有模型调用和工具预算。
+
+### 17.8 自己体验，不需要写测试
+
+1. 重启后端，打开 http://localhost:3000/knowledge，选择项目 docs/knowledge-demo.md 并导入。
+2. 检索“启动后端”或“report_saved”，对照返回片段、行号、文档版本和引用 ID。
+3. 在工作台发送：“请先调用 search_knowledge 检索 report_saved，再根据文档解释它的含义，注明引用 ID 和来源行号。”在执行摘要中查看工具名。
+4. 再导入同一文件，观察 already_exists=true、文档数不增加。改变正文后再导入，观察新 ID/哈希，旧版本仍能查看。
+5. 阅读练习：为什么导入文档要使用事务，而 PR/CI 调用模型时不应开启长数据库事务？
+6. 小修改练习：把 OVERLAP 从 200 改为 100，在修改来源标签后重新导入较长的文档，观察片段边界。不要假定修改参数会自动重建旧索引；当前重复导入复用原记录，尚未实现重建任务。
+
+面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 FTS5/BM25 检索，将证据查询封装成 LangGraph4j 工具，支持带来源的检索增强问答；通过事务保证文档、片段和索引的一致性。向量检索、检索评估和强制答案引用校验仍是后续改进项。
+
+## 18. 知识库生效版本：避免把旧说明当成当前事实
+
+### 18.1 先理解问题
+
+同一份文档旧版写端口 8001，新版写 8002。如果两份都被检索，模型就可能混用版本。提高 Prompt 的要求不能替代数据过滤，所以这一步在检索前明确“哪个版本生效”。
+
+本步骤没有增加 Java 数据类，也没有修改 ChatGraph 或 ToolRegistry。现有 search_knowledge 继续调用同一个 Service.search，底层查询统一过滤当前版本，页面和聊天一起生效。
+
+### 18.2 文档身份与来源身份是两回事
+
+| 字段 | 代表什么 |
+|---|---|
+| document_id | 一份不可覆盖的文档记录，含标题、来源与正文身份 |
+| content_hash | 脱敏正文的 SHA-256，用于核对内容版本 |
+| source_ref | 同一逻辑资料的分组键，按精确字符串匹配 |
+| active | 查询时计算的展示属性，表示是否为该来源当前指向的文档 |
+
+例如 my_flow_java/docs/dev.md 可以对应 V1、V2 两份文档 ID；knowledge_sources 只保存一行，把它指向 V2。另一项目必须用不同来源标签，否则会被当作同一组版本。标题变了但来源相同，仍属于这一组。
+
+### 18.3 为什么使用指针表，而不是多个 active=true/false
+
+```text
+knowledge_documents：V1、V2、V3 全部保留
+knowledge_sources：source_ref（主键） → active_document_id
+```
+
+一个来源作为主键只能有一行，所以只可能指向一个当前文档。不需要先把所有版本改成 false 再把目标改成 true，也不会用多个布尔标记表示相互排斥的状态。
+
+KnowledgeDocument.active 用 @TableField(exist=false) 标注，因为普通文档表里没有 active 列。Mapper 通过 LEFT JOIN 指针表，计算 CASE WHEN s.active_document_id=d.id THEN 1 ELSE 0 END AS active，供列表、详情和响应使用。
+
+### 18.4 导入流程发生了什么变化
+
+```text
+新文档：保存元数据 → 片段 → FTS 索引 → 设置当前指针 → 事务提交
+重复文档：复用原记录 → 返回它此刻的 active 状态，不修改指针
+```
+
+为什么重复导入不切回旧版？重复提交、重选旧文件不应悄悄改变当前资料；用户要回退时，应显式点击“设为当前”。
+
+设置指针也位于 importDocument 的事务中。任何片段或索引写入失败，旧指针继续保留，不出现新版仅部分可检索的窗口。
+
+### 18.5 手工切换怎样实现
+
+```text
+POST /api/knowledge/documents/{id}/activate
+  → KnowledgeController.activate
+  → KnowledgeServiceImpl.activateVersion
+  → KnowledgeDocumentMapper.activateVersion
+  → 返回含 active=true 的目标文档
+```
+
+SQL 的核心是：
+
+```sql
+INSERT INTO knowledge_sources(source_ref,active_document_id)
+SELECT source_ref,id FROM knowledge_documents WHERE id = ?
+ON CONFLICT(source_ref)
+DO UPDATE SET active_document_id=excluded.active_document_id;
+```
+
+来源由数据库根据目标文档 ID 读取，浏览器不传 source_ref。不存在的文档不会产生指针，接口返回 404；非法 UUID 返回 422。
+
+activateVersion 开启短事务，先执行这条写语句，再读取展示结果。两个请求并发切换时，SQLite 串行处理写入，最后成功提交的选择生效；当前没有 expected_current_id 或乐观锁冲突提示。接口成功代表该操作已提交，不保证之后不会被另一个请求改掉。
+
+### 18.6 检索真正在哪里过滤
+
+KnowledgeChunkMapper.search 新增：
+
+```sql
+JOIN knowledge_sources s
+  ON s.source_ref=d.source_ref AND s.active_document_id=d.id
+```
+
+这个关联发生在数据库查询中、LIMIT 之前。不能先取前 5 条再在 Java 中丢掉旧版，否则可能被旧版挤占名额，漏掉后面的当前资料。
+
+旧片段和旧 FTS 索引没有删除，历史仍可按 document_id 打开。BM25 语料统计仍包含历史词项，因此当前是过滤返回结果，还没有建立仅包含生效文档的独立评分语料。该实现也不能解决不同 source_ref 之间的事实冲突。
+
+### 18.7 升级和重启怎么处理
+
+MybatisConfig 增量创建 knowledge_sources，并为没有指针的来源选择 rowid 最大的文档（最后插入的一版）。它是升级默认值，不表示已经经过人工审核。
+
+回填使用 INSERT OR IGNORE，已有来源不会被覆盖。因此你手动切回 V1 后重启，不能又被初始化代码悄悄切到 V2。旧文档、已有聊天和审查报告均保留。
+
+### 18.8 页面行为与时间边界
+
+页面显示“当前检索版本”或“历史版本”，历史记录旁可以点击“设为当前”。切换成功后清空旧检索结果，提示重新查询；如果刷新列表失败，仍保留切换成功的结果并单独提示。
+
+切换影响之后执行的查询，不会撤回已经返回的片段、改写已生成的聊天回答，或清空会话历史中的旧答案。需要模型重新回答时，应明确要求再次调用 search_knowledge。一次查询按事务快照读取，不能承诺整个聊天循环都使用同一个知识库版本。
+
+### 18.9 自己动手的练习
+
+1. 打开知识库，标题填写“版本演示”，来源填写 demo/version-guide.md，正文填写“演示部署代号为 Blue Pine”，导入。
+2. 保持标题和来源相同，正文改成“演示部署代号为 Orange Maple”，再次导入。查看 Blue Pine 对应记录变成历史，Orange Maple 为当前。
+3. 搜索 Blue Pine，应不再因该旧文档命中；搜索 Orange Maple，应命中新版。其他来源若有相同词仍可能命中，注意核对来源。
+4. 点击旧版“设为当前”，重新搜索，观察结果反转；打开新版详情，确认正文没有被删除。
+5. 重启后端，确认手工选择仍保留。再次导入新版已有内容，观察 already_exists=true，但不会自动切回新版。
+6. 阅读练习：active 为什么不是 Entity 的数据库列？WHERE/JOIN 过滤为什么必须在 LIMIT 前？为什么主键可以帮助保证一个来源只有一个当前版本？
+
+面试表达：设计来源级生效版本指针，使不可覆盖的文档历史与当前检索视图分离；导入与指针更新原子提交，检索在 SQL 层过滤旧版本，兼容历史数据回填，并验证回滚、重启保留选择和并发切换。不要表述为已经实现全会话快照、跨文档冲突检测或向量检索。

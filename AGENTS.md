@@ -12,3 +12,4 @@
 - 数据持久化使用 MyBatis-Plus。JavaBean 使用 Lombok，业务接口尽量返回明确 VO，模型/GitHub 协议边界可以使用 JsonNode。
 - Java HTTP 响应统一 Result(success,errorMsg,data,total)，业务对象字段保留 snake_case；Next.js 代理统一拆出 data。
 - 避免为相同字段重复建 DTO/VO。仅属于父对象的简单子项优先用 static 内部类；完整请求、模型输出、响应报告和数据库实体仍按职责区分。
+- 已实现手工文本导入、重叠分段、SQLite FTS5/BM25 检索、按 source_ref 管理当前版本和 search_knowledge 聊天工具。新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。不声称已有 Embedding、向量检索、自动同步、强制答案引用校验或完整 RAG 评估。

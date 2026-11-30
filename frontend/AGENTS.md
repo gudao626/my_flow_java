@@ -91,6 +91,16 @@ src/
 
 ## Contributing
 
+`/knowledge` uses the fixed `/api/local-knowledge` proxy for document import,
+paginated metadata/details and lexical search. File reading happens in the browser;
+the backend receives user-provided text, never a server filesystem path or URL to fetch.
+Render all imported/retrieved text escaped. Preserve successful import results if
+refreshing the list fails. Search is FTS5/BM25, not semantic/vector search. Only the current
+document for each source_ref is searchable; old versions remain viewable and can be
+activated explicitly. New imports activate on success; duplicate imports do not activate.
+After switching, clear old search results and keep successful responses on list refresh
+failure. Existing chat answers do not change. Rank is not confidence. The page never calls a model.
+
 `/issue-triage` uses `/api/local-issues` to generate structured Issue reports and
 read persisted history/details. Display category, priority and complexity with their
 evidence references; unknown is a valid result, not an error. Existing assignees are

@@ -62,7 +62,41 @@ CREATE TABLE IF NOT EXISTS issue_triages (
 """);
             statement.execute(
                     "CREATE INDEX IF NOT EXISTS idx_issue_triages_source ON"
-                        + " issue_triages(source_url)");
+                            + " issue_triages(source_url)");
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+    id TEXT PRIMARY KEY,title TEXT NOT NULL,source_ref TEXT NOT NULL,content_hash TEXT NOT NULL,
+    content TEXT NOT NULL,created_at TEXT NOT NULL,chunk_count INTEGER NOT NULL
+)
+""");
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    id TEXT PRIMARY KEY,document_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,
+    start_line INTEGER NOT NULL,end_line INTEGER NOT NULL,content TEXT NOT NULL,
+    UNIQUE(document_id,chunk_index)
+)
+""");
+            // FTS5 保存的是本地分词后的索引；原文和来源在普通表中，检索时关联读取。
+            statement.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(chunk_id"
+                            + " UNINDEXED,search_terms,tokenize='unicode61')");
+            // 一个来源只保存一个当前文档指针，不删除旧文档、片段或索引。
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    source_ref TEXT PRIMARY KEY,active_document_id TEXT NOT NULL
+)
+""");
+            // 兼容升级前的数据：首次为每个来源选择最后插入的一版。
+            // OR IGNORE 很重要：重启不能覆盖用户后来手工选择的历史版本。
+            statement.execute(
+                    """
+INSERT OR IGNORE INTO knowledge_sources(source_ref,active_document_id)
+SELECT d.source_ref,d.id FROM knowledge_documents d
+WHERE d.rowid=(SELECT MAX(v.rowid) FROM knowledge_documents v WHERE v.source_ref=d.source_ref)
+""");
         }
         return dataSource;
     }

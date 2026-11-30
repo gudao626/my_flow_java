@@ -34,6 +34,7 @@ cd D:\Codex_code\myflowJava
 - http://localhost:3000/pr-review ：结构化审查、下载、历史和详情。
 - http://localhost:3000/ci-debug ：CI 日志诊断、下载与历史。
 - http://localhost:3000/issue-triage ：Issue 分诊、证据、行动项与历史。
+- http://localhost:3000/knowledge ：手工文档导入、片段检索、文档详情。
 - http://127.0.0.1:8001/docs ：Swagger。
 - http://127.0.0.1:8001/health ：健康检查。
 
@@ -49,6 +50,7 @@ cd D:\Codex_code\myflowJava
 
 ## 当前功能
 
+- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、SQLite FTS5/BM25 检索、中文双字词与英文分词、来源/行号/引用 ID；聊天通过 search_knowledge 使用证据。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
 - 单个 GitHub Actions Job 的日志诊断：有界下载、基础脱敏、错误片段提取、带引用的根因假设与处理建议；报告落库、分页历史、按 Job 筛选和 JSON 下载。
 
@@ -81,6 +83,11 @@ cd D:\Codex_code\myflowJava
 | POST /api/issues/triages | issue_url；生成并尝试保存 Issue 分诊报告 |
 | GET /api/issues/triages | limit、offset、可选 issue_url；只读分诊历史 |
 | GET /api/issues/triages/{id} | 按 triage_id 读取完整分诊报告 |
+| POST /api/knowledge/documents | title、source_ref、content；导入手工提供的文本 |
+| GET /api/knowledge/documents | limit、offset；文档元数据分页 |
+| GET /api/knowledge/documents/{id} | 文档详情与脱敏正文 |
+| POST /api/knowledge/documents/{id}/activate | 将指定历史文档设为同一来源的当前检索版本 |
+| GET /api/knowledge/search | q、limit（1～10）；本地全文检索，不调用模型 |
 
 Java 接口现在统一返回 Result：success、errorMsg、data、total。业务数据位于 data 中，分页总数位于 data.total，内层业务字段保持 snake_case。Swagger 使用明确 DTO/VO；前端代理会自动拆出 data。直接调用 Java API 的脚本需要同步改为读取 response.data。
 
@@ -121,7 +128,7 @@ cd backend
 测试使用模拟模型和 GitHub 响应，不需要真实密钥或额度。已提供 Java CI。
 开发者可使用标准 Maven 3.6.3+ 构建，不必依赖 PowerShell 脚本：`mvn -f backend/pom.xml verify`。
 
-最新 Issue 分诊迭代：56 项 Java 测试通过，JAR 打包成功，前端 TypeScript 类型检查通过。前端代理协议检查：在 frontend 中执行 `node scripts/check-ci-proxy.cjs`，同时验证 CI 和 Issue 的参数校验、筛选转发、详情、Result 解包和错误转换，不访问真实模型或 GitHub。
+知识版本管理迭代验证：68 项 Java 检查通过，包含真实 SQLite FTS5/BM25 查询、中文检索、版本切换、启动回填、并发切换和导入事务回滚；JAR 打包与前端 TypeScript 检查通过。前端代理检查：在 frontend 中执行 `node scripts/check-ci-proxy.cjs`，覆盖 CI、Issue、知识库与版本切换；模型及 GitHub 响应使用模拟数据。
 未调用真实模型和 GitHub 做付费/在线业务验收；第一次业务验收请从工作台时间工具开始。
 
 ## CI 日志诊断使用
@@ -173,6 +180,21 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 
 手工体验可以在自己的 GitHub 仓库创建真实的需求 Issue，例如“支持 CI 诊断历史按状态筛选”，写清当前表现、期望行为和用途，再复制新 Issue 链接进行分诊；不假定 /issues/1 一定是普通 Issue。
 
+## 项目知识库使用
+
+页面：http://localhost:3000/knowledge 。重启后端自动创建文档表、片段表和 FTS5 索引，不需要额外服务。
+选择 `docs/knowledge-demo.md`（UTF-8）导入，或粘贴 title、source_ref、content。正文上限 60000 字符，基础脱敏、统一换行后每 1200 个 Java 字符分段，相邻片段约重叠 200 字符。
+
+相同标题、来源标签和正文会复用原文档，修改正文会生成新版本。每个 source_ref 只指向一个当前文档；新文档导入成功后设为当前，重复导入已有记录不切换版本。旧版本仍可查看，在页面点击“设为当前”可切回，默认搜索和聊天工具只返回当前版本。
+
+来源标签采用精确字符串分组，项目不同请使用 my_flow_java/docs/dev.md、other_repo/docs/dev.md 等不同标签。标签不是经过验证的文件路径，后端不主动读取对应路径或 URL。文档、片段、索引和当前指针在同一事务中提交，导入失败时旧版继续生效。
+
+升级后自动为缺少指针的来源选择最后插入的一版；以后重启不会覆盖手工选择。切换只影响之后执行的检索，不改写已返回的片段或聊天回答。同一来源并发切换按最后成功提交的操作生效，当前没有乐观锁冲突提示。
+
+检索“启动后端”“report_saved”等关键词，查看原文、行号、SHA-256 和引用 ID。页面检索不调用模型；在聊天工作台要求“先调用 search_knowledge 检索 report_saved，再依据文档回答并注明引用 ID 和行号”，才能体验检索增强回答。
+
+当前是 SQLite FTS5/BM25 词法检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合。rank 越小越靠前，不是置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。检索只索引正文；历史索引保留，BM25 统计仍覆盖历史语料，但返回结果只包含当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18 节。[SQLite FTS5 说明](https://www.sqlite.org/fts5.html)。
+
 ## 其他边界
 
 - 新 Java 数据库与旧 Python 数据库分开，默认在 `backend/data/myflow.sqlite3`（从启动脚本运行时）。旧记录仍留在原项目，不自动导入。
@@ -180,6 +202,6 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 - 报告保存的是分析结果与版本标识，不是完整仓库快照或模型内部推理。
 - 版本检查是前后观察，不是原子快照；CI 成功不等于可合并；引用存在不证明模型判断正确。
 - 当前为本机单用户开发服务，未实现登录、用户隔离、持久化会话、写 GitHub 操作。
-- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、跨 Job/PR 的 CI 关联、RAG、Planner/Observer 多 Agent、长时记忆、周报、安全草稿等。
+- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、跨 Job/PR 的 CI 关联、向量/混合检索与检索评估、Planner/Observer 多 Agent、长时记忆、周报、安全草稿等。
 
 本项目是独立学习实现；前端来自原项目，保留根目录 LICENSE 中原作者声明。简历应围绕你实际实现并能解释的能力，不宣称已有未落地的功能。

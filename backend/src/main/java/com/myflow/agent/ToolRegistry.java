@@ -7,6 +7,7 @@ import com.myflow.exception.BusinessException;
 import com.myflow.github.CiEvidenceCollector;
 import com.myflow.github.GitHubTools;
 import com.myflow.github.IssueEvidenceCollector;
+import com.myflow.service.IKnowledgeService;
 
 import org.springframework.stereotype.Component;
 
@@ -19,19 +20,28 @@ public class ToolRegistry {
     private final GitHubTools github;
     private final CiEvidenceCollector ciEvidenceCollector;
     private final IssueEvidenceCollector issueEvidenceCollector;
+    private final IKnowledgeService knowledgeService;
     private final ArrayNode definitions = Jsons.arr();
 
     public ToolRegistry(
             GitHubTools github,
             CiEvidenceCollector ciEvidenceCollector,
-            IssueEvidenceCollector issueEvidenceCollector) {
+            IssueEvidenceCollector issueEvidenceCollector,
+            IKnowledgeService knowledgeService) {
         this.github = github;
         this.ciEvidenceCollector = ciEvidenceCollector;
         this.issueEvidenceCollector = issueEvidenceCollector;
+        this.knowledgeService = knowledgeService;
+        add(
+                "search_knowledge",
+                "Search manually imported project documents. Supply concise query keywords; return"
+                    + " original chunks, citation IDs, source labels and line ranges. This is"
+                    + " lexical retrieval, not live repository data.",
+                "query");
         add(
                 "get_github_issue",
                 "Read one GitHub Issue's sanitized title, body evidence, labels and current"
-                    + " assignees. Supply issue_url, not PR URL.",
+                        + " assignees. Supply issue_url, not PR URL.",
                 "issue_url");
         add(
                 "get_github_ci_job",
@@ -99,6 +109,12 @@ public class ToolRegistry {
             if (arguments.size() != 1 || !arguments.path("job_url").isTextual())
                 throw new BusinessException(502, "Expected only a job_url string");
             return Jsons.write(ciEvidenceCollector.collect(arguments.path("job_url").asText()));
+        }
+        if ("search_knowledge".equals(name)) {
+            if (arguments.size() != 1 || !arguments.path("query").isTextual())
+                throw new BusinessException(502, "Expected only a query string");
+            // 工具只检索本地证据，不在工具内嵌套调用模型。
+            return Jsons.write(knowledgeService.search(arguments.path("query").asText(), 5));
         }
         if ("get_github_issue".equals(name)) {
             if (arguments.size() != 1 || !arguments.path("issue_url").isTextual())
