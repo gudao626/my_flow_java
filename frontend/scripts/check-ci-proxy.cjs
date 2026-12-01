@@ -121,6 +121,12 @@ async function checkWorkflow() {
     const id="11111111-1111-4111-8111-111111111111";
     await route.GET(new Request(`http://localhost/api/local-workflows?run_id=${id}`));
     assert.equal(new URL(calls.at(-1).url).pathname, `/api/workflows/${id}`);
+    const beforeDiscovery=calls.length;
+    assert.equal((await route.GET(new Request("http://localhost/api/local-workflows?action=ci-jobs"))).status,400);
+    assert.equal(calls.length,beforeDiscovery);
+    await route.GET(new Request("http://localhost/api/local-workflows?action=ci-jobs&pr_url=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F1"));
+    assert.equal(new URL(calls.at(-1).url).pathname,"/api/workflows/ci-jobs");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("pr_url"),"https://github.com/o/r/pull/1");
     const post = body => route.POST(new Request("http://localhost/api/local-workflows", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}));
     const before=calls.length;
     assert.equal((await post({pr_url:"https://github.com/o/r/pull/1"})).status,400);

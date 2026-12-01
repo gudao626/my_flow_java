@@ -849,3 +849,49 @@ Issue Service、PR Service、CI Service 会分别尝试保存子报告；工作�
 4. 观察历史中同一 `run_id` 的报告。解释 `issue` 子报告的 `triage_id` 与工作流 `run_id` 为什么不同：前者标识单项分析，后者标识一次组合执行。
 
 面试表述：在 LangGraph4j 受控协作图中加入可选 Issue 节点和条件路由，复用独立分诊 Service 的证据校验与持久化；输入先验证同仓库，节点失败可降级为部分结果，Observer 明确标注 Issue/PR 关联尚未验证。当前仍是串行固定计划，不是自动关联、自动合入或自主编排。
+
+## 21. PR 同提交 CI Job 候选发现：
+
+### 21.1 为什么要补这一层
+
+上一阶段运行协作图必须自己到 GitHub 找具体 Job 链接。现在页面提供“查询同提交 Job 候选”，输入 PR URL 后先查 GitHub Actions 的 runs/jobs，让用户选一个 Job，然后仍用原来的协作图执行。这一步属于**只读证据发现**，没有新增模型调用，也没有改变 LangGraph4j 图的节点。
+
+十天准备周期内，这个增量比实现自动多 Job 汇总或 SSE 调度更容易做完整：它有明确的输入、可核验的 GitHub 字段、失败回退和前后端闭环。面试可讲清为什么最后一步仍由人选择。
+
+### 21.2 调用链与接口
+
+```text
+页面填写 PR → GET /api/local-workflows?action=ci-jobs&pr_url=...
+           → Next.js 代理 GET /api/workflows/ci-jobs?pr_url=...
+           → WorkflowController.discoverJobs
+           → WorkflowServiceImpl.discoverJobs
+           → CiJobDiscovery.discover → GitHubClient（固定 api.github.com）
+           → CiJobDiscoveryVO（候选 + 状态 + 限制）
+用户选一个 job_url → 原 POST /api/workflows → CI 节点再次核对 SHA
+```
+
+浏览器不会直接持有 GitHub Token。Java Controller 只接收 PR URL，`GitHubTools.parsePr` 限定 GitHub PR 格式；Job URL 由后端根据验证过的 owner/repo/run_id/job_id 构造，不信任 GitHub 返回的任意 `html_url`。接口只读，不保存候选、不运行图、不调用模型。
+
+### 21.3 CiJobDiscovery 逐段读
+
+1. **读 PR 版本。** 第一次请求读取 PR 的 head/base SHA，要求都是 40 位十六进制。head 表示这次要查询的提交版本。
+2. **按 SHA 查运行。** 请求 `/repos/{owner}/{repo}/actions/runs?head_sha={head}&per_page=3`。这是 GitHub 官方的按提交过滤功能。每条 run 必须再次报告相同 `head_sha`，否则只记为不完整，不作为候选。
+3. **逐个 run 查 Job。** 对最多 3 个 run，各取最多 20 个最新尝试的 Job。仅接纳 `run_id` 与本轮 run 一致、`head_sha` 与 PR 一致的 Job。结果保留 Job 名称、状态、结论及规范 URL，供用户选择。
+4. **识别不完整。** GitHub 返回 `Link: rel=next` 或 `total_count` 大于本页数量，就标记 `incomplete`；有混入不同 run/SHA 的条目也标记不完整。`incomplete` 可以有候选，但不能说它是全部 Job。
+5. **再读 PR 版本。** 结束时再次读取 PR head/base；只要任一变化，就清空已发现的候选，返回 `stale`。这只是前后边界观察，不是跨多次 GitHub API 的原子快照。
+
+状态 `available` 表示这次有限查询有候选且未观察到分页缺口；`empty` 表示查询成功但没有同 SHA Actions Job；`incomplete` 表示候选可能有遗漏；`stale` 表示本次查询期间观察到 PR 版本变化，结果已丢弃。上游 403/超时等错误按统一异常返回，页面仍允许手工填写 Job。
+
+### 21.4 为什么不自动选一个失败 Job
+
+同一个 PR 可以有多次 Actions 运行、每次多个 Job，失败、成功和排队中的记录可能同时存在。凭“第一个失败”自动选择，会把有限结果误当作 PR 的完整 CI 判断。当前项目只诊断**一个指定 Job**；由用户挑选并在页面确认，能让报告准确描述自己的证据范围。
+
+按 PR head SHA 也有局限：某些 PR workflow 在 GitHub 生成的合成提交上运行，其 Job 的 `head_sha` 与 PR head 不同。候选可能为空；这种 Job 可在独立 CI 诊断页分析，而当前协作图的 SHA 门禁会跳过联合 CI 分析。第三方检查、分支保护的必需检查配置也不包含在 Actions Job 候选中。
+
+### 21.5 小练习：只读代码和页面
+
+1. 打开 `CiJobDiscovery.java`，沿着 `PR → runs → jobs → PR` 四段请求画一条箭头，标出每段读取或核对的字段。
+2. 找到 `incomplete` 的三个触发来源：分页、总数大于本页、返回条目版本不符。解释为什么 `incomplete` 仍可展示候选，但不能把候选说成完整检查清单。
+3. 重启前后端后访问 `/workflows`，输入自己的 PR，点击“查询同提交 Job 候选”。若有候选，选择一个观察 Job 输入框被填好；若为空，阅读页面提示并比较 PR head 与 GitHub Job 的 SHA。这个查询不调用模型；实际点击“运行协作图”才可能产生模型费用。
+
+面试表达：基于 GitHub Actions REST API 实现 PR head SHA 驱动的有限 Job 候选发现，逐层验证 run/job 归属和 SHA，利用分页与 `total_count` 表达证据缺口，并在查询前后核对 PR 版本。页面让用户选择 Job，执行阶段再次核验 SHA，避免把候选列表误说成完整 CI 或合并许可。

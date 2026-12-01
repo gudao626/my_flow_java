@@ -18,6 +18,11 @@ import java.util.UUID;
 public class WorkflowController {
     private final IWorkflowService workflowService;
 
+    @GetMapping("/ci-jobs")
+    public Result<CiJobDiscoveryVO> discoverJobs(@RequestParam("pr_url") String prUrl) {
+        return Result.ok(workflowService.discoverJobs(prUrl));
+    }
+
     @PostMapping
     public Result<WorkflowReportVO> run(@Valid @RequestBody WorkflowRequestDTO request) {
         return Result.ok(workflowService.run(request));

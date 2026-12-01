@@ -6,6 +6,8 @@ import com.myflow.vo.*;
 import java.util.UUID;
 
 public interface IWorkflowService {
+    CiJobDiscoveryVO discoverJobs(String prUrl);
+
     WorkflowReportVO run(WorkflowRequestDTO request);
 
     WorkflowReportVO getRun(UUID id);

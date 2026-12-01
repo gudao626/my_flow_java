@@ -183,7 +183,10 @@ class CollaborationGraphTest {
         when(mapper.insert(any(com.myflow.entity.WorkflowRecord.class)))
                 .thenThrow(
                         new org.springframework.dao.DataAccessResourceFailureException("offline"));
-        var result = new com.myflow.service.impl.WorkflowServiceImpl(graph, mapper).run(request());
+        var discovery = mock(com.myflow.github.CiJobDiscovery.class);
+        var result =
+                new com.myflow.service.impl.WorkflowServiceImpl(graph, discovery, mapper)
+                        .run(request());
         Assertions.assertSame(report, result);
         Assertions.assertFalse(result.isReportSaved());
         Assertions.assertFalse(result.getWarnings().isEmpty());

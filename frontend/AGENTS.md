@@ -99,6 +99,10 @@ Show partial results, failed/skipped stages, version assessment, save status and
 not_assessed merge readiness. Never label ready_for_human_review as merge approval.
 Stages are shown after a synchronous response, not live streamed progress. History GET
 never executes the graph or calls upstream services. Preserve reports on list refresh failure.
+The workflow page can query bounded Actions Job candidates by PR URL via GET
+`/api/local-workflows?action=ci-jobs&pr_url=...`; show availability and limitations,
+let the user select a Job, and keep manual Job URL entry. Discovery does not call a model
+or run the graph. A candidate is not proof that all required checks are covered.
 
 `/knowledge` uses the fixed `/api/local-knowledge` proxy for document import,
 paginated metadata/details and lexical search. File reading happens in the browser;

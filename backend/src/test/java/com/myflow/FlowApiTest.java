@@ -30,6 +30,7 @@ class FlowApiTest {
     @MockBean ChatModel model;
     @MockBean GitHubTools github;
     @MockBean com.myflow.github.CiEvidenceCollector ciEvidenceCollector;
+    @MockBean com.myflow.github.CiJobDiscovery ciJobDiscovery;
     @MockBean com.myflow.github.IssueEvidenceCollector issueEvidenceCollector;
     @Autowired com.myflow.service.IKnowledgeService knowledgeService;
 
@@ -41,7 +42,7 @@ class FlowApiTest {
 
     @BeforeEach
     void resetMocks() {
-        reset(model, github, ciEvidenceCollector, issueEvidenceCollector);
+        reset(model, github, ciEvidenceCollector, ciJobDiscovery, issueEvidenceCollector);
     }
 
     static ObjectNode text(String value) {
@@ -190,6 +191,24 @@ class FlowApiTest {
         mvc.perform(get("/api/workflows?limit=51")).andExpect(status().isUnprocessableEntity());
         mvc.perform(get("/api/workflows/" + UUID.randomUUID())).andExpect(status().isNotFound());
         verifyNoInteractions(model, github, ciEvidenceCollector);
+    }
+
+    @Test
+    void jobDiscoveryEndpointReturnsCandidatesWithoutRunningGraphOrModel() throws Exception {
+        var candidates = new com.myflow.vo.CiJobDiscoveryVO();
+        candidates.setPrUrl("https://github.com/o/r/pull/1");
+        candidates.setHeadSha("a".repeat(40));
+        candidates.setStatus("available");
+        var job = new com.myflow.vo.CiJobDiscoveryVO.Job();
+        job.setJobUrl("https://github.com/o/r/actions/runs/123/job/456");
+        candidates.getJobs().add(job);
+        when(ciJobDiscovery.discover(candidates.getPrUrl())).thenReturn(candidates);
+        mvc.perform(get("/api/workflows/ci-jobs").param("pr_url", candidates.getPrUrl()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.head_sha").value("a".repeat(40)))
+                .andExpect(jsonPath("$.data.jobs[0].job_url").value(job.getJobUrl()));
+        verify(ciJobDiscovery).discover(candidates.getPrUrl());
+        verifyNoInteractions(model, github, ciEvidenceCollector, issueEvidenceCollector);
     }
 
     @Test

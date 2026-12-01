@@ -91,6 +91,7 @@ cd D:\Codex_code\myflowJava
 | POST /api/knowledge/documents/{id}/activate | 将指定历史文档设为同一来源的当前检索版本 |
 | GET /api/knowledge/search | q、limit（1～10）；本地全文检索，不调用模型 |
 | POST /api/workflows | pr_url、job_url；同仓库单 Job 的协作分析 |
+| GET /api/workflows/ci-jobs | pr_url；只读查找同提交的有限 Actions Job 候选，不调用模型 |
 | GET /api/workflows | limit、offset；只读工作流历史 |
 | GET /api/workflows/{id} | 工作流快照与阶段结果 |
 
@@ -202,7 +203,9 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 
 ## Issue × PR × CI 协作图使用
 
-页面：http://localhost:3000/workflows 。提交同一仓库的 PR 链接和具体 Actions Job 链接，可选填同仓库 Issue 链接。Issue 由用户指定；同仓库校验不证明 Issue 与 PR 真实关联，也不证明需求已实现。当前没有自动发现 PR 的全部 CI，也不支持跨仓库 Job。
+页面：http://localhost:3000/workflows 。提交同一仓库的 PR 链接和具体 Actions Job 链接，可选填同仓库 Issue 链接。页面可先用 PR 链接查询同提交 Actions Job 候选，选中一个后填入 Job；也可以手工填写。Issue 由用户指定；同仓库校验不证明 Issue 与 PR 真实关联，也不证明需求已实现。当前不会发现全部 CI 或自动选择 Job，也不支持跨仓库 Job。
+
+候选发现使用 GitHub Actions 的 `head_sha` 过滤：最多取 3 次运行，每次最多 20 个最新尝试的 Job；仅接受返回的同 run、同 SHA 记录，构造规范 Job URL。查询前后再次比较 PR 的 head/base，发生变化时丢弃候选。`available`、`empty`、`incomplete`、`stale` 表示本次发现状态；候选包含失败和成功 Job，选择权交给用户。部分 PR 的 Actions 在合成提交上运行，按 PR head SHA 可能查不到 Job；这种 Job 可单独在 CI 诊断页分析，当前协作图会因 SHA 不同跳过联合 CI 分析。发现结果不是完整检查清单，执行工作流仍重新核验 SHA。参考：[GitHub 列出工作流运行](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository)与[列出运行的 Job](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run)。
 
 CollaborationGraph 与聊天 ChatGraph 是两张独立的 LangGraph4j 图。固定 Planner 根据是否提供 Issue 选择路径；可选 Issue 节点复用分诊 Service，PR 节点复用审查 Service，CI 节点先采集 Job 并比较 head_sha，版本一致才复用 diagnoseEvidence；Observer 不调用模型，按规则检查 Issue 关联未核实、版本、失败、差异缺口和未完成诊断。Issue 失败仍继续 PR；PR 节点失败后条件路由直接进入 Observer；节点失败不自动重试。
 
@@ -212,7 +215,7 @@ status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交
 
 计划与执行顺序固定且串行，不是自主任务分解，也不是并行 Agent。选填 Issue 模型最多两次，PR 最多两次、CI 最多两次；model_calls 只统计正常返回报告中的次数，异常期间的用量未知。同 SHA 只支持提交一致性，不能证明提供的 Job 属于该 PR 或代表所有必需检查；不同查询时点也不是原子快照。阶段记录在同步请求结束后显示，尚未实现 SSE、断点恢复、后台任务或自动修复。
 
-手工体验可选择自己的 Issue，再从真实 PR 打开 Checks/Actions，选择相应 Job 复制链接。之前的演示 Job 若对应旧提交，会明确提示版本不一致，这是预期行为，不应修改判断来强行通过。学习路线与代码讲解见 LEARNING.md 第 19、20 节。
+手工体验可选择自己的 Issue，输入真实 PR 后点击“查询同提交 Job 候选”，选择一个 Job；列表为空时可从 PR 的 Checks/Actions 查看具体 Job 并核对其 SHA，合成提交的 Job 在独立 CI 诊断页分析。之前的演示 Job 若对应旧提交，会明确提示版本不一致，这是预期行为，不应修改判断来强行通过。学习路线与代码讲解见 LEARNING.md 第 19～21 节。
 
 ## 其他边界
 
@@ -221,6 +224,6 @@ status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交
 - 报告保存的是分析结果与版本标识，不是完整仓库快照或模型内部推理。
 - 版本检查是前后观察，不是原子快照；CI 成功不等于可合并；引用存在不证明模型判断正确。
 - 当前为本机单用户开发服务，未实现登录、用户隔离、持久化会话、写 GitHub 操作。
-- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI、向量/混合检索与检索评估、自主 Planner/Observer 与动态并行协作、长时记忆、周报、安全草稿等。
+- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、向量/混合检索与检索评估、自主 Planner/Observer 与动态并行协作、长时记忆、周报、安全草稿等。
 
 本项目是独立学习实现；前端来自原项目，保留根目录 LICENSE 中原作者声明。简历应围绕你实际实现并能解释的能力，不宣称已有未落地的功能。

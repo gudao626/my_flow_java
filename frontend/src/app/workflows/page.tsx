@@ -12,6 +12,7 @@ type Run = {
   ci_evidence: null | { head_sha: string | null; log_status: string };
 };
 type History = { total: number; offset: number; items: Run[] };
+type JobDiscovery = { pr_url: string; head_sha: string; status: string; limitations: string[]; jobs: { job_url: string; run_id: string; job_id: string; name: string; status: string; conclusion: string }[] };
 const names: Record<string,string> = { planner: "规则 Planner", issue_agent: "Issue 分诊节点", pr_agent: "PR 分析节点", ci_agent: "CI 分析节点", observer: "规则 Observer" };
 const labels: Record<string,string> = { partial: "部分结果", evidence_mismatch: "版本不一致", needs_attention: "有待确认事项", ready_for_human_review: "证据已整理，待人工复核" };
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -25,6 +26,7 @@ export default function WorkflowPage() {
   const [busy, setBusy] = useState(true); const [error, setError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [report, setReport] = useState<Run | null>(null); const [history, setHistory] = useState<History | null>(null);
+  const [candidates, setCandidates] = useState<JobDiscovery | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     void requestJson<History>("/api/local-workflows?limit=5&offset=0", { signal: controller.signal })
@@ -56,7 +58,9 @@ export default function WorkflowPage() {
     });}}>
       <label className="block text-sm" htmlFor="workflow-issue">相关 Issue 链接（可选，由你指定）</label><input id="workflow-issue" type="url" maxLength={1000} disabled={busy} value={issue} onChange={e=>setIssue(e.target.value)} className="w-full rounded-lg border p-3" placeholder="https://github.com/用户名/仓库/issues/编号" />
       <p className="text-xs text-slate-500">必须与 PR 同仓库；填写链接不代表系统已证明该 Issue 与 PR 有关联。</p>
-      <label className="block text-sm" htmlFor="workflow-pr">GitHub PR 链接</label><input id="workflow-pr" type="url" required maxLength={1000} disabled={busy} value={pr} onChange={e=>setPr(e.target.value)} className="w-full rounded-lg border p-3" placeholder="https://github.com/用户名/仓库/pull/编号" />
+      <label className="block text-sm" htmlFor="workflow-pr">GitHub PR 链接</label><input id="workflow-pr" type="url" required maxLength={1000} disabled={busy} value={pr} onChange={e=>{setPr(e.target.value);setCandidates(null);}} className="w-full rounded-lg border p-3" placeholder="https://github.com/用户名/仓库/pull/编号" />
+      <button type="button" disabled={busy || !pr.trim()} onClick={()=>void perform(async()=>{setCandidates(null);setCandidates(await requestJson<JobDiscovery>(`/api/local-workflows?action=ci-jobs&pr_url=${encodeURIComponent(pr.trim())}`));})} className="rounded-lg border border-indigo-300 px-4 py-2 text-sm text-indigo-700 disabled:opacity-50">查询同提交 Job 候选</button>
+      {candidates&&<section className="space-y-3 rounded-lg border border-indigo-100 bg-indigo-50 p-4"><p className="text-sm font-medium">发现状态：{candidates.status} · PR head {candidates.head_sha}</p><p className="text-xs text-slate-600">这是有限的 Actions 候选列表。请选择一个 Job，再运行协作图；查询候选不调用模型。</p>{candidates.jobs.length===0&&<p className="text-sm text-amber-700">未找到同 PR head SHA 的 Job。若 GitHub 使用合成提交运行 CI，可从 GitHub 复制 Job 链接到独立 CI 诊断页；当前协作图会跳过与 PR head SHA 不同的 Job。</p>}{candidates.jobs.map(item=><div key={item.job_url} className="flex flex-wrap items-center justify-between gap-2 rounded border bg-white p-3 text-sm"><div className="min-w-0"><p className="break-all font-medium">{item.name || "未命名 Job"}</p><p className="text-slate-600">{item.status} · {item.conclusion || "未完成"} · Run {item.run_id}</p></div><button type="button" disabled={busy} onClick={()=>setJob(item.job_url)} className="rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-50">选择此 Job</button></div>)}<ul className="list-disc pl-5 text-xs text-slate-600">{candidates.limitations.map((item,i)=><li key={i}>{item}</li>)}</ul></section>}
       <label className="block text-sm" htmlFor="workflow-job">同仓库具体 Job 链接</label><input id="workflow-job" type="url" required maxLength={1000} disabled={busy} value={job} onChange={e=>setJob(e.target.value)} className="w-full rounded-lg border p-3" placeholder="https://github.com/用户名/仓库/actions/runs/编号/job/编号" />
       <button disabled={busy || !pr.trim() || !job.trim()} className="rounded-lg bg-indigo-600 px-5 py-2 text-white disabled:opacity-50">{busy?"正在处理…":"运行协作图"}</button>
       <p className="text-xs text-slate-500">可能调用模型：选填 Issue 最多两次，PR 最多两次，CI 最多两次。先核对 SHA，再决定是否执行 CI 模型。结果返回后显示阶段记录，当前不提供实时流式进度。</p>
