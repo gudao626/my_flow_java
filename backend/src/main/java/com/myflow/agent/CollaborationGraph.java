@@ -1,0 +1,292 @@
+package com.myflow.agent;
+
+import static org.bsc.langgraph4j.StateGraph.END;
+import static org.bsc.langgraph4j.StateGraph.START;
+
+import com.myflow.common.Jsons;
+import com.myflow.dto.*;
+import com.myflow.exception.BusinessException;
+import com.myflow.github.*;
+import com.myflow.service.*;
+import com.myflow.vo.*;
+
+import lombok.extern.slf4j.Slf4j;
+
+import org.bsc.langgraph4j.*;
+import org.springframework.stereotype.Component;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+
+/** 与 ChatGraph 独立的任务图：可选 Issue、PR、CI 专职分析节点 + 两个规则节点。 */
+@Component
+@Slf4j
+public class CollaborationGraph {
+    private final IReviewService reviews;
+    private final IIssueTriageService issues;
+    private final ICiDiagnosisService diagnoses;
+    private final CiEvidenceCollector collector;
+    private final CompiledGraph<AgentState> graph;
+
+    public CollaborationGraph(
+            IReviewService reviews,
+            IIssueTriageService issues,
+            ICiDiagnosisService diagnoses,
+            CiEvidenceCollector collector)
+            throws Exception {
+        this.reviews = reviews;
+        this.issues = issues;
+        this.diagnoses = diagnoses;
+        this.collector = collector;
+        graph =
+                new StateGraph<>(AgentState::new)
+                        .addNode(
+                                "planner",
+                                (AgentState s) -> CompletableFuture.completedFuture(plan(s)))
+                        .addNode(
+                                "issue_agent",
+                                (AgentState s) -> CompletableFuture.completedFuture(triage(s)))
+                        .addNode(
+                                "pr_agent",
+                                (AgentState s) -> CompletableFuture.completedFuture(review(s)))
+                        .addNode(
+                                "ci_agent",
+                                (AgentState s) -> CompletableFuture.completedFuture(diagnose(s)))
+                        .addNode(
+                                "observer",
+                                (AgentState s) -> CompletableFuture.completedFuture(observe(s)))
+                        .addEdge(START, "planner")
+                        // 有 Issue 才运行分诊；Issue 失败仍继续审查 PR，保留部分结果。
+                        .addConditionalEdges(
+                                "planner",
+                                s ->
+                                        CompletableFuture.completedFuture(
+                                                read(s).getIssueUrl() == null
+                                                        ? "without_issue"
+                                                        : "with_issue"),
+                                Map.of("without_issue", "pr_agent", "with_issue", "issue_agent"))
+                        .addEdge("issue_agent", "pr_agent")
+                        // PR 失败时直接汇总部分结果，不继续消耗 CI 分析费用。
+                        .addConditionalEdges(
+                                "pr_agent",
+                                s ->
+                                        CompletableFuture.completedFuture(
+                                                read(s).getReview() == null ? "stop" : "continue"),
+                                Map.of("stop", "observer", "continue", "ci_agent"))
+                        .addEdge("ci_agent", "observer")
+                        .addEdge("observer", END)
+                        .compile(CompileConfig.builder().recursionLimit(10).build());
+    }
+
+    public WorkflowReportVO run(WorkflowRequestDTO request) {
+        var pr = GitHubTools.parsePr(request.getPrUrl());
+        var job = CiEvidenceCollector.parse(request.getJobUrl());
+        if (!pr.owner().equalsIgnoreCase(job.owner()) || !pr.repo().equalsIgnoreCase(job.repo()))
+            throw new BusinessException(422, "本阶段只支持同一仓库的 PR 与 Job。");
+        IssueEvidenceCollector.Issue issue = null;
+        if (request.getIssueUrl() != null && !request.getIssueUrl().isBlank()) {
+            issue = IssueEvidenceCollector.parse(request.getIssueUrl());
+            if (!pr.owner().equalsIgnoreCase(issue.owner())
+                    || !pr.repo().equalsIgnoreCase(issue.repo()))
+                throw new BusinessException(422, "Issue、PR 与 Job 必须属于同一仓库。");
+        }
+        var report = new WorkflowReportVO();
+        report.setRunId(UUID.randomUUID());
+        report.setCreatedAt(Instant.now().toString());
+        report.setPrUrl(pr.url());
+        report.setJobUrl(job.url());
+        if (issue != null) report.setIssueUrl(issue.url());
+        long started = System.nanoTime();
+        var context = Jsons.obj();
+        context.set("report", Jsons.MAPPER.valueToTree(report));
+        var state =
+                graph.invoke(GraphInput.args(Map.of("context", context)), RunnableConfig.empty())
+                        .orElseThrow(() -> new BusinessException(502, "协作图没有返回结果。"));
+        report = read(state);
+        report.setDurationMs(ChatGraph.elapsed(started));
+        return report;
+    }
+
+    private Map<String, Object> plan(AgentState state) {
+        var r = read(state);
+        var plan = new ArrayList<String>();
+        if (r.getIssueUrl() != null) plan.add("分诊用户指定的 Issue，核对需求背景和证据缺口");
+        plan.add("审查 PR 差异与 CI 检查");
+        plan.add("采集指定 Job 并核对提交 SHA；一致时诊断日志");
+        plan.add("Observer 汇总缺口，保留人工判断");
+        r.setPlan(plan);
+        step(r, "planner", "completed", System.nanoTime(), null, "固定计划已生成，不调用模型。");
+        return write(r);
+    }
+
+    private Map<String, Object> triage(AgentState state) {
+        var r = read(state);
+        long start = System.nanoTime();
+        try {
+            var request = new IssueTriageDTO();
+            request.setIssueUrl(r.getIssueUrl());
+            // 复用独立分诊接口的证据采集、结构化输出校验和子报告保存。
+            r.setIssue(issues.triage(request));
+            step(r, "issue_agent", "completed", start, null, "Issue 分诊已返回；关联关系仍需人工核对。");
+        } catch (RuntimeException e) {
+            failed(r, "issue_agent", start, e);
+        }
+        return write(r);
+    }
+
+    private Map<String, Object> review(AgentState state) {
+        var r = read(state);
+        long start = System.nanoTime();
+        try {
+            var request = new ReviewRequestDTO();
+            request.setPrUrl(r.getPrUrl());
+            r.setReview(reviews.createReview(request));
+            step(r, "pr_agent", "completed", start, null, "PR 分析已返回，结论仍需核验。");
+        } catch (RuntimeException e) {
+            failed(r, "pr_agent", start, e);
+            step(r, "ci_agent", "skipped", System.nanoTime(), null, "PR 分析失败，图将直接进入 Observer。");
+        }
+        return write(r);
+    }
+
+    private Map<String, Object> diagnose(AgentState state) {
+        var r = read(state);
+        long start = System.nanoTime();
+        try {
+            var evidence = collector.collect(r.getJobUrl());
+            r.setCiEvidence(evidence);
+            String sha = evidence.getHeadSha();
+            if (sha == null || !sha.matches("[a-fA-F0-9]{40}")) {
+                step(r, "ci_agent", "unavailable", start, null, "未取得 Job 的提交版本，不调用 CI 模型。");
+            } else if (!sha.equalsIgnoreCase(r.getReview().getHeadSha())) {
+                step(
+                        r,
+                        "ci_agent",
+                        "version_mismatch",
+                        start,
+                        null,
+                        "Job SHA 与 PR head SHA 不一致，跳过 CI 模型分析。");
+            } else {
+                // 复用已采集证据，不再次查询 GitHub；调用与独立 CI 页面相同的分析/引用校验。
+                r.setCi(diagnoses.diagnoseEvidence(evidence));
+                r.setCiEvidence(null);
+                step(r, "ci_agent", "completed", start, null, "同提交的 CI 分析已返回。");
+            }
+        } catch (RuntimeException e) {
+            failed(r, "ci_agent", start, e);
+        }
+        return write(r);
+    }
+
+    private Map<String, Object> observe(AgentState state) {
+        var r = read(state);
+        long start = System.nanoTime();
+        // 只累计成功返回的子报告；异常中可能已产生的模型请求无法准确统计。
+        r.setModelCalls(
+                (r.getIssue() == null ? 0 : r.getIssue().getModelCalls())
+                        + (r.getReview() == null ? 0 : r.getReview().getModelCalls())
+                        + (r.getCi() == null ? 0 : r.getCi().getModelCalls()));
+        if (r.getIssueUrl() != null) {
+            if (r.getIssue() == null)
+                r.getAttentionItems().add("Issue 分诊失败；无法核对该需求背景，请人工查看原始 Issue。");
+            else if (r.getIssue().getAnalysis() == null)
+                r.getAttentionItems().add("Issue 证据不足，未得到分诊分析；请人工补充需求背景。");
+            // 同仓库只是来源约束，不是 GitHub Issue 与 PR 的真实关联证明。
+            r.getAttentionItems().add("Issue 由用户指定；尚未验证它与此 PR 的实际关联或需求完成情况。");
+        }
+        if (r.getReview() == null) {
+            r.setStatus("partial");
+            r.getAttentionItems().add("PR 节点失败，CI 已跳过；请查看阶段错误后手动重试。");
+        } else {
+            var review = r.getReview();
+            var evidence = r.getCi() == null ? r.getCiEvidence() : r.getCi().getEvidence();
+            String sha = evidence == null ? null : evidence.getHeadSha();
+            if (sha != null && sha.matches("[a-fA-F0-9]{40}"))
+                r.setVersionAssessment(
+                        sha.equalsIgnoreCase(review.getHeadSha()) ? "matched" : "mismatched");
+            if (!"matched".equals(r.getVersionAssessment()))
+                r.getAttentionItems().add("PR 与指定 Job 的同版本关系未确认，不能合并解读两份结果。");
+            if (!review.getFindings().isEmpty())
+                r.getAttentionItems().add("PR 报告有 " + review.getFindings().size() + " 条待人工核验的问题。");
+            if (review.getLimitations().stream()
+                    .anyMatch(x -> x.contains("部分文件差异") || x.contains("文件列表为空")))
+                r.getAttentionItems().add("PR 差异片段存在缺失或截断，不能把零问题当成完整审查。");
+            if (!"observed_success".equals(review.getCiAssessment()))
+                r.getAttentionItems()
+                        .add("PR 当前读取的 CI 评估为 " + review.getCiAssessment() + "，需核对完整检查。");
+            if (evidence != null
+                    && Set.of("failure", "timed_out", "startup_failure")
+                            .contains(Objects.toString(evidence.getConclusion(), "")))
+                r.getAttentionItems().add("指定 Job 观察到失败或超时，诊断建议不代表已经修复。");
+            else if (evidence != null
+                    && (!"completed".equals(evidence.getStatus())
+                            || !"success".equals(evidence.getConclusion())))
+                r.getAttentionItems().add("指定 Job 尚未观察到已完成且成功的结果。");
+            if (r.getCi() == null || "insufficient_evidence".equals(r.getCi().getDiagnosisStatus()))
+                r.getAttentionItems().add("CI 诊断未完成或证据不足，请检查阶段状态和采集限制。");
+            boolean failed = r.getSteps().stream().anyMatch(s -> "failed".equals(s.getStatus()));
+            r.setStatus(
+                    failed
+                            ? "partial"
+                            : "mismatched".equals(r.getVersionAssessment())
+                                    ? "evidence_mismatch"
+                                    : r.getAttentionItems().isEmpty()
+                                            ? "ready_for_human_review"
+                                            : "needs_attention");
+        }
+        // 无论 PR 阶段成功与否，都检查已返回的子报告是否单独保存。
+        if (r.getIssue() != null && !r.getIssue().isReportSaved()
+                || r.getReview() != null && !r.getReview().isReportSaved()
+                || r.getCi() != null && !r.getCi().isReportSaved())
+            r.getWarnings().add("部分子报告未单独保存；本次工作流仍保留已返回的子报告快照。");
+        r.setSummary(
+                "ready_for_human_review".equals(r.getStatus())
+                        ? "有限证据已整理，请人工复核；未评估是否可合并。"
+                        : "存在失败阶段或待确认事项，请结合子报告核验；未评估是否可合并。");
+        step(r, "observer", "completed", start, null, "规则核验已完成，不调用模型，不授权合并。");
+        return write(r);
+    }
+
+    private static WorkflowReportVO read(AgentState state) {
+        return Jsons.MAPPER.convertValue(state.context().get("report"), WorkflowReportVO.class);
+    }
+
+    private static Map<String, Object> write(WorkflowReportVO report) {
+        var context = Jsons.obj();
+        context.set("report", Jsons.MAPPER.valueToTree(report));
+        return Map.of("context", context);
+    }
+
+    private static void failed(WorkflowReportVO r, String node, long start, RuntimeException e) {
+        log.warn(
+                "Workflow stage failed runId={} node={} type={}",
+                r.getRunId(),
+                node,
+                e.getClass().getSimpleName());
+        // 不把未知异常正文、上游响应或密钥放进持久化报告。
+        step(
+                r,
+                node,
+                "failed",
+                start,
+                e instanceof BusinessException b ? b.getStatus() : 500,
+                "阶段失败；本次不自动重试，已返回的结果继续保留。");
+    }
+
+    private static void step(
+            WorkflowReportVO r,
+            String node,
+            String status,
+            long start,
+            Integer code,
+            String message) {
+        var step = new WorkflowReportVO.Step();
+        step.setNode(node);
+        step.setStatus(status);
+        step.setDurationMs(ChatGraph.elapsed(start));
+        step.setErrorCode(code);
+        step.setMessage(message);
+        r.getSteps().add(step);
+    }
+}

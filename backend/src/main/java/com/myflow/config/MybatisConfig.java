@@ -97,6 +97,13 @@ INSERT OR IGNORE INTO knowledge_sources(source_ref,active_document_id)
 SELECT d.source_ref,d.id FROM knowledge_documents d
 WHERE d.rowid=(SELECT MAX(v.rowid) FROM knowledge_documents v WHERE v.source_ref=d.source_ref)
 """);
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    id TEXT PRIMARY KEY,source_url TEXT NOT NULL,status TEXT NOT NULL,
+    created_at TEXT NOT NULL,payload TEXT NOT NULL
+)
+""");
         }
         return dataSource;
     }

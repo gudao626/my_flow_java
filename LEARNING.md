@@ -268,7 +268,7 @@ Result.total 是兼容常见返回结构的预留字段；当前分页总数以 
 
 可以表述为：使用 Spring Boot + MyBatis-Plus 分层实现研发协作 Agent，LangGraph4j 负责有预算的工具循环，结构化报告经过字段与引用校验，执行记录和报告分别持久化，辅助存储故障采用显式降级。
 
-不要把当前单 Agent 工具循环称为已完成多 Agent。已实现单 Job CI 日志诊断、基础 Issue 分诊及独立报告历史；Issue 评论/代码关联与人员推荐、RAG、Planner/Observer、长期记忆和安全写入仍在后续路线中。
+不要把聊天中的单 Agent 工具循环称为完整多 Agent 平台。已实现单 Job CI 日志诊断、基础 Issue 分诊及独立报告历史；第 19 节加入独立的受控 PR × CI 协作图，自主 Planner/Observer、Issue 评论/代码关联与人员推荐、完整 RAG 评估、长期记忆和安全写入仍在后续路线中。
 已补上基础词法知识检索、当前版本管理和聊天工具；后续优先：检索质量评估 → 跨对象证据关联 → 多 Agent 编排 → 人工确认草稿 → 评估与部署。
 
 ## 14. 新增：CI 日志诊断怎么读
@@ -708,3 +708,144 @@ MybatisConfig 增量创建 knowledge_sources，并为没有指针的来源选择
 6. 阅读练习：active 为什么不是 Entity 的数据库列？WHERE/JOIN 过滤为什么必须在 LIMIT 前？为什么主键可以帮助保证一个来源只有一个当前版本？
 
 面试表达：设计来源级生效版本指针，使不可覆盖的文档历史与当前检索视图分离；导入与指针更新原子提交，检索在 SQL 层过滤旧版本，兼容历史数据回填，并验证回滚、重启保留选择和并发切换。不要表述为已经实现全会话快照、跨文档冲突检测或向量检索。
+
+## 19. PR × CI 协作图：从工具扩展到节点编排
+
+### 19.1 这次与前几步的区别
+
+之前 CI、Issue、知识检索接入聊天主要增加工具，ChatGraph 的三个节点和边不变。本次新增 CollaborationGraph，拥有自己的四个节点、状态和条件路由；不修改原 ChatGraph，也不把整个工作流包装成它的一个工具。
+
+它是固定计划、串行执行的受控工作流。PR 和 CI 是两个专职模型分析节点，分别复用已有提示词和证据校验；Planner 和 Observer 是程序规则。不要因为节点名字里有 Agent 就声称已经实现自主规划、并行协作或完整多 Agent 平台。
+
+### 19.2 先读图的拓扑
+
+```text
+START → planner → pr_agent
+                    ├─ PR 成功 → ci_agent → observer → END
+                    └─ PR 失败 ───────────→ observer → END
+```
+
+打开 agent/CollaborationGraph.java 的构造方法：addNode 注册节点、addEdge 添加固定边、addConditionalEdges 根据状态选择下一节点、compile 得到可执行图。
+
+PR 是否成功通过 report.review 是否存在判断。PR 失败时，不再去采集或分析 CI，避免没有审查背景还继续产生费用；仍由 Observer 生成部分结果。ci_agent 失败也进入 Observer，不丢掉已返回的 PR 报告。
+
+节点 Lambda 明确写 (AgentState s)，因为当前 LangGraph4j 的 addNode 有多个函数式接口重载，省略类型会导致 Java 编译器无法区分。
+
+### 19.3 状态怎么在节点之间传递
+
+复用 AgentState：context 中保存 report 的 JSON。每个节点读取一份深拷贝，将它转成 WorkflowReportVO，修改自己负责的字段，再返回新的 context。
+
+```java
+var report = read(state);
+// 本节点更新 report 的某些字段
+return write(report);
+```
+
+工作流状态含请求来源、计划、阶段记录、PR 子报告、CI 子报告或未分析的 CI 证据、Observer 待确认项和最终状态。每次 run 都创建独立 run_id 与状态，不把运行结果放在单例图对象的可变字段中。
+
+### 19.4 四个节点各做什么
+
+| 节点 | 实现 | 是否调用模型 |
+|---|---|---|
+| planner | 根据两条链接创建固定计划 | 否 |
+| pr_agent | IReviewService.createReview，已有差异分析和引用校验 | 有可用证据时调用，最多两次 |
+| ci_agent | 采集 Job、比较 SHA、一致时复用 CI 分析 | 版本匹配且有可用失败日志时调用，最多两次 |
+| observer | 规则检查版本、失败、差异缺失、检查状态等 | 否 |
+
+本次图是串行执行。CompletableFuture.completedFuture 只是满足框架节点接口，节点内的模型/网络请求仍是同步调用，不能把它说成并行提速。
+
+### 19.5 为什么先核对 SHA 再诊断 CI
+
+用户提供同仓库的 PR URL 和具体 Job URL。输入阶段先校验格式和仓库；ci_agent 取得 Job 元数据后，用 Job head_sha 比较 PR 审查时的 head_sha。
+
+- 没有有效 Job SHA：标记 unavailable，不调用 CI 模型。
+- SHA 不相同：标记 version_mismatch，保留 Job 证据，但不生成 CI 模型分析。
+- SHA 相同：调用 diagnoseEvidence，复用已经采集的证据，避免重复 GitHub 请求。
+
+ICiDiagnosisService 新增 diagnoseEvidence 仅供内部复用，没有新增接受任意证据 JSON 的外部接口。原来的 diagnose(request) 仍先采集，再共用 buildDiagnosis、analyze 和 saveReport。
+
+同 SHA 只说明是相同提交，不证明这个 Job 属于该 PR、是同一次运行或覆盖所有必需检查。当前也没有自动寻找 PR 的全部 Job。PR/CI 证据取得时间不同，不是原子快照。
+
+### 19.6 Observer 不是再问一次模型
+
+Observer 直接检查已返回字段：版本关系、PR 待核验问题数量、差异是否缺失/截断、ci_assessment、所选 Job 的状态和结论、CI 诊断是否完成。
+
+它不声称证明根因，也不根据模型一句“没问题”就授权合并。最终状态：
+
+| status | 含义 |
+|---|---|
+| partial | 某分析阶段失败，返回部分结果 |
+| evidence_mismatch | PR 与 Job 对应的提交不同 |
+| needs_attention | 有风险线索、未确认版本或证据缺口 |
+| ready_for_human_review | 当前有限证据已整理，仍需人工复核 |
+
+所有状态 merge_readiness 都是 not_assessed。ready_for_human_review 不是可以合并或发布的结论。
+
+### 19.7 错误、用量与保存
+
+每个阶段记录 node、status、duration_ms、error_code 和安全说明。未知异常不把原始正文写进报告，只保留类型到服务端日志并关联 run_id。PR 错误时 CI 显示 skipped，而不是假装已经执行。
+
+model_calls 汇总正常返回子报告的计数。某阶段在模型调用后失败，已经产生的费用可能没有正常报告可统计，所以这个值不是完整账单；单次每个分析最多两次模型请求，图不自动重试失败阶段。
+
+PR/CI Service 各自尝试保存子报告；WorkflowServiceImpl 再保存 workflow_runs 中的完整快照。部分结果也会尝试保存。子报告保存失败不妨碍快照包含它；工作流保存失败保留响应并提示下载，不重跑图。这些记录不是跨表原子事务，也不是可恢复的图检查点。
+
+GET /api/workflows 和 GET /api/workflows/{id} 只查历史，不调用图、模型或 GitHub。图执行不包在数据库长事务里。页面在同步响应后展示全部阶段；当前没有 SSE 实时进度、后台任务、自动修复或断点续跑。
+
+### 19.8 亲手体验与阅读练习
+
+1. 重启后端，打开 http://localhost:3000/workflows，填写自己仓库的真实 PR 链接。
+2. 从该 PR 的 Checks 或对应 Actions 运行中打开具体 Job，复制完整链接；不假定旧演示 Job 仍对应当前提交。
+3. 查看四个节点的阶段记录，比较 PR head 和 Job head，阅读 Observer 待确认项。失败 Job 的分析仍需要人工验证，不能把 suggested fix 当成已修复。
+4. 如果使用旧提交的 Job 导致 version_mismatch，观察 CI 模型被跳过；这正是版本核验生效。请勿删掉判断来强行通过。
+5. 刷新页面，从历史打开同一 run_id，对照阶段记录与子报告。历史中的 model_calls 是当时已返回报告的统计，不是当前 GET 产生的用量。
+6. 阅读练习：找到 addConditionalEdges，解释为什么 PR 失败后仍能得到 Observer 报告。再找到 diagnoseEvidence，解释为什么它能避免重复查询 GitHub。
+
+面试表达：使用 LangGraph4j 将 PR 审查和 CI 诊断编排成受控协作图，基于状态条件路由、提交版本核验和规则 Observer 管理证据一致性，支持失败阶段降级、部分结果与历史快照。明确当前采用固定计划和串行执行，不夸大为自主规划和并行多 Agent。
+
+## 20. 可选 Issue 节点：三类研发信息如何进入同一张图
+
+### 20.1 解决什么问题
+
+PR 告诉我们「改了什么」，CI Job 告诉我们「选定的一项自动检查发生了什么」，Issue 告诉我们「用户提出了什么问题或需求」。上一阶段的图只有前两者；现在可以由用户**可选地**提供同仓库 Issue URL。Observer 同时看到 Issue 分诊、PR 审查和 CI 诊断，形成一份有阶段记录的工作流报告。它没有自动发现 Issue 与 PR 的真实关联，也不会宣称需求已完成。
+
+### 20.2 请求到图的调用路径
+
+```text
+浏览器 /workflows
+  → Next.js /api/local-workflows（只校验形状并转发）
+  → WorkflowController.run（@Valid）
+  → WorkflowServiceImpl.run（先执行图，后保存快照）
+  → CollaborationGraph.run（校验 GitHub URL 和仓库，再 invoke 图）
+```
+
+`WorkflowRequestDTO` 的 `issue_url` 是可选字段，仍限制最多 1000 字符；`pr_url` 与 `job_url` 依旧必填。输入必须都是 GitHub 的固定 URL 格式。`CollaborationGraph.run` 在发起任何 GitHub/模型调用之前解析 Issue，比较 owner/repo，不同仓库直接返回 422。因此不能把陌生仓库的需求背景混入当前 PR 的报告。用户即使提供同仓库 Issue，也只是**用户声称有关**，不是程序验证了 GitHub 的关联。
+
+### 20.3 图拓扑与节点职责
+
+```text
+START → planner ── 未填 Issue ─────────────→ pr_agent
+                 └─ 已填 Issue → issue_agent → pr_agent
+                                               ├─ 成功 → ci_agent → observer → END
+                                               └─ 失败 ─────────→ observer → END
+```
+
+构造方法中的第一个 `addConditionalEdges` 读取状态中的 `issueUrl`，决定是否运行 Issue 节点；另一个分支仍根据 PR 报告是否存在决定 CI 是否运行。Issue 失败会记录 `issue_agent=failed`，但 `issue_agent → pr_agent` 这条固定边仍继续走，因此一份 Issue 不可用不会丢掉可获得的 PR/CI 证据。PR 失败仍跳过 CI。
+
+`issue_agent` 不重新实现 Issue 采集和 Prompt，而是构造 `IssueTriageDTO` 调用 `IIssueTriageService.triage`。这个 Service 已负责采集元数据、校验模型输出中的原文引用以及保存独立分诊报告。这里复用它，避免出现两套规则。成功返回的 `IssueTriageVO` 被放进 `WorkflowReportVO.issue`；失败只存安全阶段码与提示，不存可能含敏感信息的原始异常正文。
+
+### 20.4 Observer 如何处理 Issue
+
+Observer 将正常返回的 Issue、PR、CI 子报告 `model_calls` 相加；如果 Issue 在模型请求之后异常退出，没有返回报告，那部分调用次数无法确定，因此合计仍是下界，不是精确账单。Issue 分析为空时提示证据不足；Issue 节点失败时提示人工打开原文；只要用户提供了 Issue，Observer 都明确提示关联**未经验证**。
+
+Issue Service、PR Service、CI Service 会分别尝试保存子报告；工作流 Service 最后把返回的快照写进 `workflow_runs`。其中一个子报告保存失败时，工作流仍可保存包含它的快照，并显示 warning。历史 GET 只读取当时的快照，不再请求 GitHub 或模型。整个过程不是跨表原子事务，也不是 LangGraph4j 检查点恢复。
+
+页面增加可选 Issue 链接、Issue 节点阶段卡片与结构化分诊区。旧的只填 PR+Job 的请求仍沿原路径运行，旧历史报告没有 `issue` 字段时页面不会渲染 Issue 区块。
+
+### 20.5 你自己做的小练习（不写测试）
+
+1. 重启前后端，打开 `/workflows`，先只填你仓库里同一提交对应的 PR 和 Job，观察阶段顺序仍是 `planner → pr_agent → ci_agent → observer`。
+2. 如果你的仓库有真实 Issue，再补填同仓库 Issue URL 运行一次；观察 `issue_agent` 出现在 PR 前面，阅读 `analysis` 的分类、优先级、复杂度和行动项，并核对 Observer 的「关联未经验证」提示。两次调用模型可能计费；可以只阅读下面的代码练习，不必为了练习重复执行。
+3. 在 `CollaborationGraph` 中找到两个 `addConditionalEdges`，画出它们分别读取的状态和两条去向。思考：为什么 Issue 分诊失败可以继续 PR，而 PR 失败会跳过 CI？
+4. 观察历史中同一 `run_id` 的报告。解释 `issue` 子报告的 `triage_id` 与工作流 `run_id` 为什么不同：前者标识单项分析，后者标识一次组合执行。
+
+面试表述：在 LangGraph4j 受控协作图中加入可选 Issue 节点和条件路由，复用独立分诊 Service 的证据校验与持久化；输入先验证同仓库，节点失败可降级为部分结果，Observer 明确标注 Issue/PR 关联尚未验证。当前仍是串行固定计划，不是自动关联、自动合入或自主编排。

@@ -91,6 +91,15 @@ src/
 
 ## Contributing
 
+`/workflows` uses `/api/local-workflows` for the controlled optional Issue + PR + CI graph.
+Planner and Observer are deterministic rules; Issue/PR/CI nodes reuse existing model analyses.
+Issue URL is optional and must be same repo; never imply user-supplied Issue is verified as
+associated with the PR. Issue failure does not prevent PR analysis.
+Show partial results, failed/skipped stages, version assessment, save status and explicit
+not_assessed merge readiness. Never label ready_for_human_review as merge approval.
+Stages are shown after a synchronous response, not live streamed progress. History GET
+never executes the graph or calls upstream services. Preserve reports on list refresh failure.
+
 `/knowledge` uses the fixed `/api/local-knowledge` proxy for document import,
 paginated metadata/details and lexical search. File reading happens in the browser;
 the backend receives user-provided text, never a server filesystem path or URL to fetch.

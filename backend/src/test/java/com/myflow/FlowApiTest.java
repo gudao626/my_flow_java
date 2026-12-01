@@ -148,6 +148,51 @@ class FlowApiTest {
     }
 
     @Test
+    void workflowRunsModelsThenHistoryReadsWithoutUpstreamCalls() throws Exception {
+        when(github.reviewContext(anyString())).thenReturn(context());
+        var evidence = new com.myflow.vo.CiEvidenceVO();
+        evidence.setSourceUrl("https://github.com/gudao626/my_flow/actions/runs/123/job/456");
+        evidence.setHeadSha("a".repeat(40));
+        evidence.setStatus("completed");
+        evidence.setConclusion("failure");
+        evidence.setLogStatus("available");
+        var excerpt = new com.myflow.vo.CiEvidenceVO.Excerpt();
+        excerpt.setId("E1");
+        excerpt.setStartLine(1);
+        excerpt.setText("error: cannot find symbol");
+        evidence.getExcerpts().add(excerpt);
+        when(ciEvidenceCollector.collect(anyString())).thenReturn(evidence);
+        when(model.complete(any(), any(), anyBoolean()))
+                .thenReturn(
+                        text("{\"summary\":\"在有限差异内未识别问题\",\"findings\":[]}"),
+                        text(
+                                "{\"summary\":\"编译错误需要核查\",\"hypotheses\":[{\"cause\":\"符号无法解析\",\"evidence_id\":\"E1\",\"evidence_quote\":\"cannot"
+                                    + " find symbol\",\"suggestion\":\"检查类定义和导入\"}]}"));
+        JsonNode report =
+                postJson(
+                        "/api/workflows",
+                        "{\"pr_url\":\"https://github.com/gudao626/my_flow/pull/2\",\"job_url\":\"https://github.com/gudao626/my_flow/actions/runs/123/job/456\"}");
+        Assertions.assertTrue(report.path("report_saved").asBoolean());
+        Assertions.assertEquals(4, report.path("steps").size());
+        Assertions.assertEquals("matched", report.path("version_assessment").asText());
+        Assertions.assertEquals(2, report.path("model_calls").asInt());
+        Assertions.assertEquals("needs_attention", report.path("status").asText());
+        verify(model, times(2)).complete(any(), any(), anyBoolean());
+        clearInvocations(model, github, ciEvidenceCollector);
+        String saved =
+                mvc.perform(get("/api/workflows/" + report.path("run_id").asText()))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        Assertions.assertEquals(report, Jsons.parse(saved).path("data"));
+        mvc.perform(get("/api/workflows?limit=1&offset=0")).andExpect(status().isOk());
+        mvc.perform(get("/api/workflows?limit=51")).andExpect(status().isUnprocessableEntity());
+        mvc.perform(get("/api/workflows/" + UUID.randomUUID())).andExpect(status().isNotFound());
+        verifyNoInteractions(model, github, ciEvidenceCollector);
+    }
+
+    @Test
     void nestedModelItemKeepsPublicJsonNames() throws Exception {
         mvc.perform(get("/api/models"))
                 .andExpect(status().isOk())

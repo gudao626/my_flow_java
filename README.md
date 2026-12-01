@@ -35,6 +35,7 @@ cd D:\Codex_code\myflowJava
 - http://localhost:3000/ci-debug ：CI 日志诊断、下载与历史。
 - http://localhost:3000/issue-triage ：Issue 分诊、证据、行动项与历史。
 - http://localhost:3000/knowledge ：手工文档导入、片段检索、文档详情。
+- http://localhost:3000/workflows ：可选 Issue × PR × CI 协作图、阶段记录和历史。
 - http://127.0.0.1:8001/docs ：Swagger。
 - http://127.0.0.1:8001/health ：健康检查。
 
@@ -50,6 +51,7 @@ cd D:\Codex_code\myflowJava
 
 ## 当前功能
 
+- Issue × PR × CI 受控协作图：固定 Planner、可选 Issue 分诊节点、PR 分析节点、CI 分析节点、规则 Observer；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
 - 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、SQLite FTS5/BM25 检索、中文双字词与英文分词、来源/行号/引用 ID；聊天通过 search_knowledge 使用证据。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
 - 单个 GitHub Actions Job 的日志诊断：有界下载、基础脱敏、错误片段提取、带引用的根因假设与处理建议；报告落库、分页历史、按 Job 筛选和 JSON 下载。
@@ -88,6 +90,9 @@ cd D:\Codex_code\myflowJava
 | GET /api/knowledge/documents/{id} | 文档详情与脱敏正文 |
 | POST /api/knowledge/documents/{id}/activate | 将指定历史文档设为同一来源的当前检索版本 |
 | GET /api/knowledge/search | q、limit（1～10）；本地全文检索，不调用模型 |
+| POST /api/workflows | pr_url、job_url；同仓库单 Job 的协作分析 |
+| GET /api/workflows | limit、offset；只读工作流历史 |
+| GET /api/workflows/{id} | 工作流快照与阶段结果 |
 
 Java 接口现在统一返回 Result：success、errorMsg、data、total。业务数据位于 data 中，分页总数位于 data.total，内层业务字段保持 snake_case。Swagger 使用明确 DTO/VO；前端代理会自动拆出 data。直接调用 Java API 的脚本需要同步改为读取 response.data。
 
@@ -128,7 +133,7 @@ cd backend
 测试使用模拟模型和 GitHub 响应，不需要真实密钥或额度。已提供 Java CI。
 开发者可使用标准 Maven 3.6.3+ 构建，不必依赖 PowerShell 脚本：`mvn -f backend/pom.xml verify`。
 
-知识版本管理迭代验证：68 项 Java 检查通过，包含真实 SQLite FTS5/BM25 查询、中文检索、版本切换、启动回填、并发切换和导入事务回滚；JAR 打包与前端 TypeScript 检查通过。前端代理检查：在 frontend 中执行 `node scripts/check-ci-proxy.cjs`，覆盖 CI、Issue、知识库与版本切换；模型及 GitHub 响应使用模拟数据。
+协作图迭代验证：76 项 Java 检查通过，包含真实 LangGraph4j 节点与条件路由、两种模型分析链路、版本不一致跳过 CI 模型、阶段失败与部分结果保留、工作流历史，以及已有知识库/报告功能；JAR 打包与前端 TypeScript 检查通过。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证工作流、CI、Issue、知识库和版本切换代理。模型及 GitHub 响应使用模拟数据，数据库与图执行使用真实实现。
 未调用真实模型和 GitHub 做付费/在线业务验收；第一次业务验收请从工作台时间工具开始。
 
 ## CI 日志诊断使用
@@ -155,7 +160,7 @@ cd backend
 
 页面自动读取分页历史，支持按 Job 链接筛选和查看详情；这些 GET 操作不调用模型或 GitHub。`model_calls` 是报告生成时的历史调用次数。同一 Job 每次重新诊断都有独立 `diagnosis_id`，不会覆盖原报告；当前 POST 尚未实现幂等去重，不自动重试。
 
-重启后端会自动增量建表，无需手工执行 SQL。历史报告代表采集当时的证据，不能当作当前 CI 状态。聊天工具查询 CI 仍只生成聊天执行摘要，不会自动创建独立 CI 诊断报告。尚未实现 PR 自动匹配所有 CI、跨 Job 汇总、CI 写入/重跑和多 Agent 协作。
+重启后端会自动增量建表，无需手工执行 SQL。历史报告代表采集当时的证据，不能当作当前 CI 状态。聊天工具查询 CI 仍只生成聊天执行摘要，不会自动创建独立 CI 诊断报告。尚未实现 PR 自动匹配所有 CI、跨 Job 汇总、CI 写入/重跑和自主并行多 Agent 协作。
 
 本次升级前只存在浏览器内存中的 CI 诊断无法自动补回；持久化适用于升级后新生成且 report_saved=true 的报告。
 自动化验证使用模拟模型与 GitHub 响应；不等于已经完成真实账号权限和真实模型输出的在线业务验收。
@@ -195,6 +200,20 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 
 当前是 SQLite FTS5/BM25 词法检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合。rank 越小越靠前，不是置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。检索只索引正文；历史索引保留，BM25 统计仍覆盖历史语料，但返回结果只包含当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18 节。[SQLite FTS5 说明](https://www.sqlite.org/fts5.html)。
 
+## Issue × PR × CI 协作图使用
+
+页面：http://localhost:3000/workflows 。提交同一仓库的 PR 链接和具体 Actions Job 链接，可选填同仓库 Issue 链接。Issue 由用户指定；同仓库校验不证明 Issue 与 PR 真实关联，也不证明需求已实现。当前没有自动发现 PR 的全部 CI，也不支持跨仓库 Job。
+
+CollaborationGraph 与聊天 ChatGraph 是两张独立的 LangGraph4j 图。固定 Planner 根据是否提供 Issue 选择路径；可选 Issue 节点复用分诊 Service，PR 节点复用审查 Service，CI 节点先采集 Job 并比较 head_sha，版本一致才复用 diagnoseEvidence；Observer 不调用模型，按规则检查 Issue 关联未核实、版本、失败、差异缺口和未完成诊断。Issue 失败仍继续 PR；PR 节点失败后条件路由直接进入 Observer；节点失败不自动重试。
+
+正常返回的 Issue/PR/CI 子报告仍按各自 Service 的规则尝试保存；workflow_runs 另外保存本次图执行的完整结果快照。子报告保存失败时，工作流快照仍可保留结果。工作流保存失败不会重跑模型，会返回 report_saved=false 和下载提示。列表与详情 GET 不调用模型或 GitHub。当前没有数据库长事务包住图，也没有跨子报告表的原子提交保证。
+
+status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交，needs_attention=存在待确认事项，ready_for_human_review=有限证据已整理，仍需要人工复核。所有状态的 merge_readiness 都是 not_assessed，不能理解为允许合并。
+
+计划与执行顺序固定且串行，不是自主任务分解，也不是并行 Agent。选填 Issue 模型最多两次，PR 最多两次、CI 最多两次；model_calls 只统计正常返回报告中的次数，异常期间的用量未知。同 SHA 只支持提交一致性，不能证明提供的 Job 属于该 PR 或代表所有必需检查；不同查询时点也不是原子快照。阶段记录在同步请求结束后显示，尚未实现 SSE、断点恢复、后台任务或自动修复。
+
+手工体验可选择自己的 Issue，再从真实 PR 打开 Checks/Actions，选择相应 Job 复制链接。之前的演示 Job 若对应旧提交，会明确提示版本不一致，这是预期行为，不应修改判断来强行通过。学习路线与代码讲解见 LEARNING.md 第 19、20 节。
+
 ## 其他边界
 
 - 新 Java 数据库与旧 Python 数据库分开，默认在 `backend/data/myflow.sqlite3`（从启动脚本运行时）。旧记录仍留在原项目，不自动导入。
@@ -202,6 +221,6 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 - 报告保存的是分析结果与版本标识，不是完整仓库快照或模型内部推理。
 - 版本检查是前后观察，不是原子快照；CI 成功不等于可合并；引用存在不证明模型判断正确。
 - 当前为本机单用户开发服务，未实现登录、用户隔离、持久化会话、写 GitHub 操作。
-- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、跨 Job/PR 的 CI 关联、向量/混合检索与检索评估、Planner/Observer 多 Agent、长时记忆、周报、安全草稿等。
+- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI、向量/混合检索与检索评估、自主 Planner/Observer 与动态并行协作、长时记忆、周报、安全草稿等。
 
 本项目是独立学习实现；前端来自原项目，保留根目录 LICENSE 中原作者声明。简历应围绕你实际实现并能解释的能力，不宣称已有未落地的功能。

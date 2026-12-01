@@ -57,6 +57,15 @@ public class CiDiagnosisServiceImpl extends ServiceImpl<CiDiagnosisRecordMapper,
         long started = System.nanoTime();
         // 网络和模型分析不放进数据库事务，避免等待模型时长期占用连接。
         CiEvidenceVO evidence = evidenceCollector.collect(request.getJobUrl());
+        return buildDiagnosis(evidence, started);
+    }
+
+    @Override
+    public CiDiagnosisVO diagnoseEvidence(CiEvidenceVO evidence) {
+        return buildDiagnosis(evidence, System.nanoTime());
+    }
+
+    private CiDiagnosisVO buildDiagnosis(CiEvidenceVO evidence, long started) {
         CiDiagnosisVO result = new CiDiagnosisVO();
         result.setDiagnosisId(UUID.randomUUID());
         result.setCreatedAt(Instant.now().toString());

@@ -109,11 +109,42 @@ async function checkKnowledge() {
   } finally { global.fetch = originalFetch; }
 }
 
+async function checkWorkflow() {
+  const backend = loadTs("src/server/java-backend.ts");
+  const route = loadTs("src/app/api/local-workflows/route.ts", { "@/server/java-backend": backend });
+  const originalFetch = global.fetch;
+  const calls = [];
+  global.fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ success: true, data: { status: "partial" } }); };
+  try {
+    assert.equal((await route.GET(new Request("http://localhost/api/local-workflows?run_id=invalid"))).status, 400);
+    assert.equal(calls.length, 0);
+    const id="11111111-1111-4111-8111-111111111111";
+    await route.GET(new Request(`http://localhost/api/local-workflows?run_id=${id}`));
+    assert.equal(new URL(calls.at(-1).url).pathname, `/api/workflows/${id}`);
+    const post = body => route.POST(new Request("http://localhost/api/local-workflows", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}));
+    const before=calls.length;
+    assert.equal((await post({pr_url:"https://github.com/o/r/pull/1"})).status,400);
+    assert.equal(calls.length,before);
+    const body={pr_url:"https://github.com/o/r/pull/1",job_url:"https://github.com/o/r/actions/runs/2/job/3"};
+    const response=await post(body);
+    assert.deepEqual(await response.json(),{status:"partial"});
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body),body);
+    await post({...body,issue_url:" https://github.com/o/r/issues/4 "});
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body),{...body,issue_url:"https://github.com/o/r/issues/4"});
+    const withIssueCalls=calls.length;
+    assert.equal((await post({...body,issue_url:123})).status,400);
+    assert.equal(calls.length,withIssueCalls);
+    assert.equal(new URL(calls.at(-1).url).pathname,"/api/workflows");
+    console.log("Workflow proxy checks passed: validation, detail, paired inputs, Result unwrap.");
+  } finally { global.fetch=originalFetch; }
+}
+
 async function main() {
   await checkRoute({ file: "src/app/api/local-ci/route.ts", endpoint: "/api/ci/diagnoses",
     key: "job_url", idKey: "diagnosis_id", sample: "https://github.com/o/r/actions/runs/1/job/2" });
   await checkRoute({ file: "src/app/api/local-issues/route.ts", endpoint: "/api/issues/triages",
     key: "issue_url", idKey: "triage_id", sample: "https://github.com/o/r/issues/12" });
   await checkKnowledge();
+  await checkWorkflow();
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });
