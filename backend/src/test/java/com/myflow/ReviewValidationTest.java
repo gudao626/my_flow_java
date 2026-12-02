@@ -1,8 +1,13 @@
 package com.myflow;
 
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.myflow.common.*;
 import com.myflow.exception.BusinessException;
+import com.myflow.exception.BusinessException.Kind;
+import com.myflow.llm.ChatModel;
 import com.myflow.review.ReviewAnalyzer;
 
 import jakarta.validation.Validation;
@@ -80,5 +85,18 @@ class ReviewValidationTest {
         Assertions.assertThrows(
                 BusinessException.class,
                 () -> service.validateReport(report().toString() + " {}", FlowApiTest.context()));
+    }
+
+    @Test
+    void repeatedInvalidModelOutputGetsTypedFailureAfterOneCorrection() {
+        ChatModel model = mock(ChatModel.class);
+        when(model.complete(any(), any(), anyBoolean()))
+                .thenReturn(Jsons.obj().put("content", "not-json"));
+        var analyzer = new ReviewAnalyzer(model, factory.getValidator());
+        var failure =
+                Assertions.assertThrows(
+                        BusinessException.class, () -> analyzer.analyze(FlowApiTest.context()));
+        Assertions.assertEquals(Kind.MODEL_OUTPUT_INVALID, failure.getKind());
+        verify(model, times(2)).complete(any(), any(), anyBoolean());
     }
 }

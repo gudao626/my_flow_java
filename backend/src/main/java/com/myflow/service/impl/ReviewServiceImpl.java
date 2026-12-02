@@ -9,6 +9,7 @@ import com.myflow.common.Jsons;
 import com.myflow.dto.ReviewRequestDTO;
 import com.myflow.entity.ReviewRecord;
 import com.myflow.exception.BusinessException;
+import com.myflow.exception.BusinessException.Kind;
 import com.myflow.github.GitHubTools;
 import com.myflow.mapper.ReviewRecordMapper;
 import com.myflow.review.ReviewAnalyzer;
@@ -41,10 +42,16 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
         long started = System.nanoTime();
         ObjectNode context = githubTools.reviewContext(request.getPrUrl());
         if ("stale".equals(context.path("status").asText())) {
-            throw new BusinessException(409, "查询期间 PR 已更新，请重新审查。");
+            throw new BusinessException(409, Kind.PR_VERSION_CHANGED, "查询期间 PR 已更新，请重新审查。");
         }
         if (!"ready".equals(context.path("status").asText())) {
-            throw new BusinessException(502, "GitHub 审查证据不可用。");
+            int upstream = context.path("http_status").asInt(0);
+            // GitHubTools 把上游错误转换为 unavailable；保留类型，供工作流安全归因。
+            Kind kind =
+                    upstream == 401 || upstream == 403
+                            ? Kind.GITHUB_ACCESS_DENIED
+                            : Kind.GITHUB_EVIDENCE_UNAVAILABLE;
+            throw new BusinessException(502, kind, "GitHub 审查证据不可用。");
         }
 
         // 模型/GitHub 网络请求发生在数据库事务外，不长期占用数据库连接。

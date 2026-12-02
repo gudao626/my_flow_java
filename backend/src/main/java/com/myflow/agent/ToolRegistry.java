@@ -7,7 +7,10 @@ import com.myflow.exception.BusinessException;
 import com.myflow.github.CiEvidenceCollector;
 import com.myflow.github.GitHubTools;
 import com.myflow.github.IssueEvidenceCollector;
+import com.myflow.github.RepoHealthCollector;
+import com.myflow.service.IActionDraftService;
 import com.myflow.service.IKnowledgeService;
+import com.myflow.service.IProjectMemoryService;
 
 import org.springframework.stereotype.Component;
 
@@ -21,28 +24,64 @@ public class ToolRegistry {
     private final CiEvidenceCollector ciEvidenceCollector;
     private final IssueEvidenceCollector issueEvidenceCollector;
     private final IKnowledgeService knowledgeService;
+    private final RepoHealthCollector repoHealthCollector;
+    private final IActionDraftService actionDraftService;
+    private final IProjectMemoryService projectMemoryService;
     private final ArrayNode definitions = Jsons.arr();
 
     public ToolRegistry(
             GitHubTools github,
             CiEvidenceCollector ciEvidenceCollector,
             IssueEvidenceCollector issueEvidenceCollector,
-            IKnowledgeService knowledgeService) {
+            IKnowledgeService knowledgeService,
+            RepoHealthCollector repoHealthCollector,
+            IActionDraftService actionDraftService,
+            IProjectMemoryService projectMemoryService) {
         this.github = github;
         this.ciEvidenceCollector = ciEvidenceCollector;
         this.issueEvidenceCollector = issueEvidenceCollector;
         this.knowledgeService = knowledgeService;
+        this.repoHealthCollector = repoHealthCollector;
+        this.actionDraftService = actionDraftService;
+        this.projectMemoryService = projectMemoryService;
         add(
                 "search_knowledge",
                 "Search manually imported project documents. Supply concise query keywords; return"
-                    + " original chunks, citation IDs, source labels and line ranges. This is"
-                    + " lexical retrieval, not live repository data.",
+                        + " original chunks, citation IDs, source labels and line ranges. This is"
+                        + " lexical retrieval, not live repository data.",
                 "query");
+        add(
+                "search_project_memory",
+                "Search ONLY human-approved long-term project memories for one GitHub repo. Supply"
+                    + " repo_url and query; notes are not live facts.",
+                "repo_url",
+                "query");
+        add(
+                "propose_project_memory",
+                "Save a LOCAL pending memory candidate for one GitHub repo. Human approval is"
+                    + " required before retrieval. Use only when asked to remember a reusable"
+                    + " insight.",
+                "repo_url",
+                "content",
+                "source_ref");
         add(
                 "get_github_issue",
                 "Read one GitHub Issue's sanitized title, body evidence, labels and current"
                         + " assignees. Supply issue_url, not PR URL.",
                 "issue_url");
+        add(
+                "create_issue_comment_draft",
+                "Create a LOCAL pending Issue comment draft. This NEVER posts to GitHub; a human"
+                        + " must inspect and confirm separately. Use only when the user explicitly"
+                        + " asks to draft a comment.",
+                "issue_url",
+                "body");
+        add(
+                "get_repo_health",
+                "Read a bounded GitHub repository snapshot: open Issues, PRs and recent"
+                    + " default-branch Actions runs. Counts are samples, not totals; no model call"
+                    + " inside this tool.",
+                "repo_url");
         add(
                 "get_github_ci_job",
                 "Read one GitHub Actions Job's metadata and bounded sanitized failure log excerpts."
@@ -62,13 +101,14 @@ public class ToolRegistry {
     }
 
     private void add(String name, String description, boolean takesUrl) {
-        add(name, description, takesUrl ? "pr_url" : null);
+        add(name, description, takesUrl ? new String[] {"pr_url"} : new String[0]);
     }
 
-    private void add(String name, String description, String parameterName) {
+    private void add(String name, String description, String... parameterNames) {
         ObjectNode properties = Jsons.obj();
         ArrayNode required = Jsons.arr();
-        if (parameterName != null) {
+        // 所有参数都是必填字符串；零参数工具传空数组，草稿工具传两个参数名。
+        for (String parameterName : parameterNames) {
             properties.set(parameterName, Jsons.obj().put("type", "string"));
             required.add(parameterName);
         }
@@ -116,12 +156,53 @@ public class ToolRegistry {
             // 工具只检索本地证据，不在工具内嵌套调用模型。
             return Jsons.write(knowledgeService.search(arguments.path("query").asText(), 5));
         }
+        if ("search_project_memory".equals(name)) {
+            if (arguments.size() != 2
+                    || !arguments.path("repo_url").isTextual()
+                    || !arguments.path("query").isTextual())
+                throw new BusinessException(502, "Expected repo_url and query strings");
+            return Jsons.write(
+                    projectMemoryService.search(
+                            arguments.path("repo_url").asText(),
+                            arguments.path("query").asText(),
+                            5));
+        }
+        if ("propose_project_memory".equals(name)) {
+            if (arguments.size() != 3
+                    || !arguments.path("repo_url").isTextual()
+                    || !arguments.path("content").isTextual()
+                    || !arguments.path("source_ref").isTextual())
+                throw new BusinessException(
+                        502, "Expected repo_url, content and source_ref strings");
+            // 候选只进入 pending；批准接口绝不注册为模型工具。
+            return Jsons.write(
+                    projectMemoryService.propose(
+                            arguments.path("repo_url").asText(),
+                            arguments.path("content").asText(),
+                            arguments.path("source_ref").asText()));
+        }
         if ("get_github_issue".equals(name)) {
             if (arguments.size() != 1 || !arguments.path("issue_url").isTextual())
                 throw new BusinessException(502, "Expected only an issue_url string");
             // 工具只采集事实，不嵌套调用模型，也不自动生成独立分诊报告。
             return Jsons.write(
                     issueEvidenceCollector.collect(arguments.path("issue_url").asText()));
+        }
+        if ("get_repo_health".equals(name)) {
+            if (arguments.size() != 1 || !arguments.path("repo_url").isTextual())
+                throw new BusinessException(502, "Expected only a repo_url string");
+            // 聊天工具只读取证据；独立报告需从仓库健康页面显式创建并保存。
+            return Jsons.write(repoHealthCollector.collect(arguments.path("repo_url").asText()));
+        }
+        if ("create_issue_comment_draft".equals(name)) {
+            if (arguments.size() != 2
+                    || !arguments.path("issue_url").isTextual()
+                    || !arguments.path("body").isTextual())
+                throw new BusinessException(502, "Expected issue_url and body strings");
+            // Agent 永远只能创建本地草稿；确认接口不注册为工具。
+            return Jsons.write(
+                    actionDraftService.create(
+                            arguments.path("issue_url").asText(), arguments.path("body").asText()));
         }
         if (arguments.size() != 1 || !arguments.path("pr_url").isTextual())
             throw new BusinessException(502, "Expected only a pr_url string");

@@ -104,6 +104,36 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     created_at TEXT NOT NULL,payload TEXT NOT NULL
 )
 """);
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS repo_health_snapshots (
+    id TEXT PRIMARY KEY,source_url TEXT NOT NULL,status TEXT NOT NULL,
+    created_at TEXT NOT NULL,payload TEXT NOT NULL
+)
+""");
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS action_drafts (
+    id TEXT PRIMARY KEY,issue_url TEXT NOT NULL,body TEXT NOT NULL,
+    status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+    comment_url TEXT
+)
+""");
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS project_memories (
+    id TEXT PRIMARY KEY,repo_url TEXT NOT NULL,content TEXT NOT NULL,
+    source_ref TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,
+    decided_at TEXT
+)
+""");
+            statement.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_project_memories_repo ON"
+                        + " project_memories(repo_url,status)");
+            // 只给批准过的记忆建索引；撤销时同步删索引，候选永远不参与 Agent 检索。
+            statement.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS project_memory_fts USING fts5(memory_id"
+                        + " UNINDEXED,search_terms,tokenize='unicode61')");
         }
         return dataSource;
     }

@@ -15,3 +15,6 @@
 - 已实现手工文本导入、重叠分段、SQLite FTS5/BM25 检索、按 source_ref 管理当前版本和 search_knowledge 聊天工具。新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。不声称已有 Embedding、向量检索、自动同步、强制答案引用校验或完整 RAG 评估。
 - CollaborationGraph 支持可选 Issue 节点：Planner 按是否提供同仓库 Issue URL 选择 Issue → PR 或直接 PR；Issue 失败仍继续 PR，PR 失败跳过 CI；同仓库单 Job 先核验 SHA 再调用 CI 模型。Observer 必须标记 Issue 与 PR 关联未经验证，不能声称需求已实现。图支持阶段记录、部分结果和独立工作流历史；它是串行受控编排，不是自主 Planner/Observer、并行执行或完整多 Agent 平台。
 - CI Job 候选发现 GET /api/workflows/ci-jobs 只读：按 PR head SHA 查询有限 Actions runs/jobs，校验同 run、同 SHA 和查询前后 PR 版本，用户选择具体 Job 后仍走协作图的 SHA 核验。不能声称已自动发现所有检查或自动判断能否合并。
+- Repo Health 采集 GitHub 开放 Issue/PR 与默认分支 Actions 运行的有限第一页；Issues API 必须排除 PR。数据是采样而非全量，部分失败保留其余来源并标记 partial。独立 POST 保存快照，GET 只读历史；聊天工具只采集，不保存独立快照。不声称已经实现增量同步、全仓库统计或合并许可。
+- ActionDraft 仅支持开放 Issue 评论。聊天工具只能保存 pending 草稿，不能调用 confirm。确认需本地独立 ACTION_APPROVAL_KEY 与 GitHub Token；数据库原子领取 pending 后最多发送一次写请求，网络/响应未知时标记 unknown 并禁止自动重试。状态不是完整审计事件，尚无多用户身份与权限体系；不要声称已实现全部 DevFlow 写操作。
+- ProjectMemory 候选按规范化 GitHub 仓库链接隔离；只有人工批准后才进入独立 FTS5 索引。Agent 工具可提议和按仓库检索，但不能批准或撤销。检索结果是历史经验，不是实时事实；尚无自动摘要压缩、Embedding 或过期治理。

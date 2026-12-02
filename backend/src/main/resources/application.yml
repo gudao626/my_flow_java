@@ -20,4 +20,5 @@ myflow:
   llm-api-key: ${LLM_API_KEY:}
   llm-model: ${LLM_MODEL:}
   github-token: ${GITHUB_TOKEN:}
+  action-approval-key: ${ACTION_APPROVAL_KEY:}
   database: ${MYFLOW_DATABASE:data/myflow.sqlite3}

@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import com.myflow.common.*;
+import com.myflow.github.GitHubClient;
 import com.myflow.github.GitHubTools;
 import com.myflow.llm.ChatModel;
 
@@ -32,6 +33,7 @@ class FlowApiTest {
     @MockBean com.myflow.github.CiEvidenceCollector ciEvidenceCollector;
     @MockBean com.myflow.github.CiJobDiscovery ciJobDiscovery;
     @MockBean com.myflow.github.IssueEvidenceCollector issueEvidenceCollector;
+    @MockBean GitHubClient githubClient;
     @Autowired com.myflow.service.IKnowledgeService knowledgeService;
 
     @DynamicPropertySource
@@ -42,7 +44,13 @@ class FlowApiTest {
 
     @BeforeEach
     void resetMocks() {
-        reset(model, github, ciEvidenceCollector, ciJobDiscovery, issueEvidenceCollector);
+        reset(
+                model,
+                github,
+                ciEvidenceCollector,
+                ciJobDiscovery,
+                issueEvidenceCollector,
+                githubClient);
     }
 
     static ObjectNode text(String value) {
@@ -65,6 +73,58 @@ class FlowApiTest {
                         .getResponse()
                         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         return Jsons.parse(response).path("data");
+    }
+
+    @Test
+    void repoHealthSnapshotIsPersistedAndHistoryDoesNotReadGithubAgain() throws Exception {
+        String base = "/repos/o/r";
+        when(githubClient.get(base))
+                .thenReturn(
+                        new GitHubClient.Result(
+                                Jsons.obj().put("full_name", "o/r").put("default_branch", "main"),
+                                false));
+        when(githubClient.get(base + "/issues?state=open&per_page=20"))
+                .thenReturn(new GitHubClient.Result(Jsons.arr(), false));
+        when(githubClient.get(base + "/pulls?state=open&per_page=20"))
+                .thenReturn(new GitHubClient.Result(Jsons.arr(), false));
+        var runs = Jsons.obj().put("total_count", 0);
+        runs.set("workflow_runs", Jsons.arr());
+        when(githubClient.get(base + "/actions/runs?branch=main&per_page=10"))
+                .thenReturn(new GitHubClient.Result(runs, false));
+
+        JsonNode report = postJson("/api/repo-health", "{\"repo_url\":\"https://github.com/o/r\"}");
+        Assertions.assertTrue(report.path("report_saved").asBoolean());
+        String id = report.path("snapshot_id").asText();
+        mvc.perform(get("/api/repo-health/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.repo_url").value("https://github.com/o/r"));
+        mvc.perform(get("/api/repo-health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].snapshot_id").value(id));
+        verify(githubClient, times(4)).get(anyString());
+    }
+
+    @Test
+    void issueCommentDraftIsStoredWithoutGithubWriteAndCanBeCancelled() throws Exception {
+        when(githubClient.get("/repos/o/r/issues/4"))
+                .thenReturn(
+                        new GitHubClient.Result(
+                                Jsons.obj().put("number", 4).put("state", "open"), false));
+        JsonNode created =
+                postJson(
+                        "/api/action-drafts",
+                        "{\"issue_url\":\"https://github.com/o/r/issues/4\",\"body\":\"请补充复现步骤。\"}");
+        String id = created.path("id").asText();
+        Assertions.assertEquals("pending", created.path("status").asText());
+        mvc.perform(get("/api/action-drafts/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.body").value("请补充复现步骤。"));
+        mvc.perform(post("/api/action-drafts/" + id + "/confirm"))
+                .andExpect(status().isServiceUnavailable());
+        mvc.perform(post("/api/action-drafts/" + id + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("cancelled"));
+        verify(githubClient, never()).postIssueComment(any(), anyString());
     }
 
     @Test

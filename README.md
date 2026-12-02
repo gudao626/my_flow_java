@@ -36,6 +36,9 @@ cd D:\Codex_code\myflowJava
 - http://localhost:3000/issue-triage ：Issue 分诊、证据、行动项与历史。
 - http://localhost:3000/knowledge ：手工文档导入、片段检索、文档详情。
 - http://localhost:3000/workflows ：可选 Issue × PR × CI 协作图、阶段记录和历史。
+- http://localhost:3000/repo-health ：仓库健康有限快照、历史与下载。
+- http://localhost:3000/action-drafts ：Issue 评论草稿、人工确认与状态回看。
+- http://localhost:3000/project-memories ：仓库级记忆候选、审批、撤销和检索。
 - http://127.0.0.1:8001/docs ：Swagger。
 - http://127.0.0.1:8001/health ：健康检查。
 
@@ -51,6 +54,9 @@ cd D:\Codex_code\myflowJava
 
 ## 当前功能
 
+- 仓库健康快照：按仓库主页链接采集开放 Issue、开放 PR 与默认分支近期 Actions 运行；排除 Issues API 混入的 PR，保留分页与部分失败提示；报告可保存、回看、下载，聊天可用 `get_repo_health` 只读工具。
+- Issue 评论安全草稿：Agent 工具仅创建本地待确认草稿；发布接口要求独立人工密钥与 GitHub Token，数据库原子领取草稿后最多发出一次 GitHub 写请求。取消与历史回看不发布评论；网络结果不确定标记 `unknown`，不自动重试。
+- 项目长期记忆：Agent 可创建待审批候选；审批后才进入按 GitHub 仓库隔离的 SQLite FTS5 索引，撤销即移出检索。聊天通过 `search_project_memory` 主动召回，记忆来源与 ID 一起返回；历史经验不代替实时 GitHub 事实。
 - Issue × PR × CI 受控协作图：固定 Planner、可选 Issue 分诊节点、PR 分析节点、CI 分析节点、规则 Observer；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
 - 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、SQLite FTS5/BM25 检索、中文双字词与英文分词、来源/行号/引用 ID；聊天通过 search_knowledge 使用证据。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
@@ -65,6 +71,23 @@ cd D:\Codex_code\myflowJava
 - 执行摘要与完整报告分别保存、列表分页、执行结束原因筛选、详情回看。
 - MyBatis-Plus 提供 Entity/Mapper/ServiceImpl；SQL 使用参数绑定，SQLite 数据源使用 WAL 与锁等待，初始化时建表。
 - 存储失败保留回答/报告，显式返回 `execution_saved` / `report_saved` 和 warnings，不重复模型调用。
+
+## DevFlow 目标范围
+
+本项目的目标覆盖 [DevFlow 介绍的八项核心能力](https://www.xiaolincoding.com/project/devflow.html)，当前实现与目标分开标注，避免把规划写成已完成：
+
+| 能力 | 当前状态 | 后续完整化方向 |
+|---|---|---|
+| 仓库健康全景 | 有限 GitHub 快照与历史已实现 | 增量同步、全量/分页汇总、检查规则与跨时间趋势 |
+| Issue 智能分诊 | 单 Issue 分诊已实现 | 负责人推荐、批量与新 Issue 触发 |
+| PR 风险审查 | 有限 diff 与 CI 证据审查已实现 | 高风险路径策略、跨文件上下文、证据约束下的合入建议 |
+| CI 智能排障 | 单 Job 日志诊断已实现 | 多 Job 汇总、失败链路与代码关联 |
+| 多 Agent 协同决策 | 固定串行图已实现 | 动态 Planner、依赖调度、冲突检查、Synthesis 与确认点 |
+| 长对话与记忆 | 有限会话历史、候选经验与人审后跨会话召回已实现 | 摘要压缩、自动上下文预算、向量检索与过期治理 |
+| 自动周报与沉淀 | 未实现 | 周期聚合、报告审阅、写回可检索知识库 |
+| 安全草稿机制 | Issue 评论草稿、人工确认与状态流转已实现 | 完整审计事件、更多写操作类型、账号级权限与人工核对流程 |
+
+还要补齐仓库隔离的混合检索、Workspace 代码证据、SSE 进度、MCP/Skill 扩展与 Agent 评测。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前十天准备期优先把可验证的端到端闭环和关键 Agent 可靠性做好，再逐项扩展。
 
 ## 接口
 
@@ -94,6 +117,19 @@ cd D:\Codex_code\myflowJava
 | GET /api/workflows/ci-jobs | pr_url；只读查找同提交的有限 Actions Job 候选，不调用模型 |
 | GET /api/workflows | limit、offset；只读工作流历史 |
 | GET /api/workflows/{id} | 工作流快照与阶段结果 |
+| POST /api/repo-health | repo_url；采集有限仓库健康快照并尝试保存 |
+| GET /api/repo-health | limit、offset；只读快照历史 |
+| GET /api/repo-health/{id} | 只读单次快照详情 |
+| POST /api/action-drafts | issue_url、body；仅保存本地待确认评论草稿 |
+| GET /api/action-drafts | limit、offset；只读草稿历史 |
+| GET /api/action-drafts/{id} | 草稿状态与原文 |
+| POST /api/action-drafts/{id}/confirm | X-Action-Approval-Key；人工确认后向 GitHub 发布一次 |
+| POST /api/action-drafts/{id}/cancel | 取消待确认草稿，不调用 GitHub 写接口 |
+| POST /api/project-memories | repo_url、content、source_ref；创建待审批候选 |
+| GET /api/project-memories | limit、offset；候选和历史 |
+| GET /api/project-memories/search | repo_url、q、limit；仅查已批准的同仓库记忆 |
+| POST /api/project-memories/{id}/approve | X-Action-Approval-Key；批准并加入检索索引 |
+| POST /api/project-memories/{id}/revoke | X-Action-Approval-Key；撤销并移出检索索引 |
 
 Java 接口现在统一返回 Result：success、errorMsg、data、total。业务数据位于 data 中，分页总数位于 data.total，内层业务字段保持 snake_case。Swagger 使用明确 DTO/VO；前端代理会自动拆出 data。直接调用 Java API 的脚本需要同步改为读取 response.data。
 
@@ -134,7 +170,7 @@ cd backend
 测试使用模拟模型和 GitHub 响应，不需要真实密钥或额度。已提供 Java CI。
 开发者可使用标准 Maven 3.6.3+ 构建，不必依赖 PowerShell 脚本：`mvn -f backend/pom.xml verify`。
 
-协作图迭代验证：76 项 Java 检查通过，包含真实 LangGraph4j 节点与条件路由、两种模型分析链路、版本不一致跳过 CI 模型、阶段失败与部分结果保留、工作流历史，以及已有知识库/报告功能；JAR 打包与前端 TypeScript 检查通过。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证工作流、CI、Issue、知识库和版本切换代理。模型及 GitHub 响应使用模拟数据，数据库与图执行使用真实实现。
+当前验证：96 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转和记忆批准前/后/撤销后的仓库隔离检索均有验证。GitHub/模型响应使用模拟数据，数据库与图执行使用真实实现。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库等代理。
 未调用真实模型和 GitHub 做付费/在线业务验收；第一次业务验收请从工作台时间工具开始。
 
 ## CI 日志诊断使用
@@ -212,6 +248,8 @@ CollaborationGraph 与聊天 ChatGraph 是两张独立的 LangGraph4j 图。固�
 正常返回的 Issue/PR/CI 子报告仍按各自 Service 的规则尝试保存；workflow_runs 另外保存本次图执行的完整结果快照。子报告保存失败时，工作流快照仍可保留结果。工作流保存失败不会重跑模型，会返回 report_saved=false 和下载提示。列表与详情 GET 不调用模型或 GitHub。当前没有数据库长事务包住图，也没有跨子报告表的原子提交保证。
 
 status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交，needs_attention=存在待确认事项，ready_for_human_review=有限证据已整理，仍需要人工复核。所有状态的 merge_readiness 都是 not_assessed，不能理解为允许合并。
+
+失败阶段现在额外返回 `error_kind`：如 `github_access_denied`、`github_evidence_unavailable`、`pr_version_changed`、`model_output_invalid`、`model_upstream_unavailable`、`model_configuration_invalid`。工作流快照与页面只保留固定分类和安全提示，不保存模型原文、Token 或异常详情；旧快照可能没有此字段。HTTP 502 仍是接口层状态，不能单凭它判断具体根因。
 
 计划与执行顺序固定且串行，不是自主任务分解，也不是并行 Agent。选填 Issue 模型最多两次，PR 最多两次、CI 最多两次；model_calls 只统计正常返回报告中的次数，异常期间的用量未知。同 SHA 只支持提交一致性，不能证明提供的 Job 属于该 PR 或代表所有必需检查；不同查询时点也不是原子快照。阶段记录在同步请求结束后显示，尚未实现 SSE、断点恢复、后台任务或自动修复。
 

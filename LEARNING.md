@@ -895,3 +895,148 @@ Issue Service、PR Service、CI Service 会分别尝试保存子报告；工作�
 3. 重启前后端后访问 `/workflows`，输入自己的 PR，点击“查询同提交 Job 候选”。若有候选，选择一个观察 Job 输入框被填好；若为空，阅读页面提示并比较 PR head 与 GitHub Job 的 SHA。这个查询不调用模型；实际点击“运行协作图”才可能产生模型费用。
 
 面试表达：基于 GitHub Actions REST API 实现 PR head SHA 驱动的有限 Job 候选发现，逐层验证 run/job 归属和 SHA，利用分页与 `total_count` 表达证据缺口，并在查询前后核对 PR 版本。页面让用户选择 Job，执行阶段再次核验 SHA，避免把候选列表误说成完整 CI 或合并许可。
+
+## 22. 工作流失败归因：让一次 502 可追踪
+
+### 22.1 为什么做
+
+以前 `pr_agent` 失败时，工作流只记 `error_code=502` 和通用提示。HTTP 502 可能来自 GitHub 证据读取、模型服务请求，也可能来自模型输出不满足 JSON 或代码引用校验；同一错误码不足以定位下一步。工作流仍应保留已完成阶段，并跳过依赖失败 PR 证据的 CI 节点。
+
+### 22.2 调用链
+
+```text
+POST /api/workflows
+  → CollaborationGraph.prAgent
+  → ReviewServiceImpl.createReview
+      → GitHubTools.reviewContext：区分 GitHub 拒绝、证据不可用、PR 版本变化
+      → ReviewAnalyzer.analyze：模型最多返回两次，严格校验报告 JSON 和原文引用
+          → OpenAiCompatibleModel.complete：区分配置、上游连接/HTTP、模型响应结构
+  → CollaborationGraph.failed：读取 BusinessException.Kind
+      → Step.error_kind + 固定安全提示 → workflow_runs 快照 → 前端阶段卡片
+```
+
+`BusinessException` 现在同时携带 HTTP 状态和内部 `Kind`。HTTP 状态供接口消费者理解失败层级；`Kind` 供工作流持久化后诊断。旧的双参数构造函数继续使用 `UNCLASSIFIED`，保证已有调用点兼容。`ReviewAnalyzer` 第一次校验失败会用**同一份证据**请求模型纠正一次；第二次仍失败才标为 `model_output_invalid`。网络和模型服务错误不会被误当成报告格式错误。
+
+`CollaborationGraph.failed` 不把 `exception.getMessage()` 存入快照，而是把枚举转为 `snake_case`，再通过 `safeFailureMessage` 生成固定提示。因为异常原文可能含模型响应、请求地址或敏感参数。`WorkflowReportVO.Step.errorKind` 会经 JSON 命名规则变成 `error_kind`；数据库保存完整工作流 JSON，无需新增列。前端字段是可选的，因此旧历史也能打开。
+
+### 22.3 如何读一次失败
+
+先找 `run_id` 和失败节点，再看 `error_kind`，随后看 HTTP 状态与安全提示。例如 `pr_agent + model_output_invalid + 502` 表示 PR 分析结果未过结构或引用校验；它**不证明**模型服务不可用，也不证明 GitHub 无权限。`github_access_denied` 指 GitHub 返回 401/403；需结合 Token、仓库权限或速率限制排查，不能仅凭分类断言其中一个原因。`unclassified` 表示现有代码未覆盖该异常，需要看服务端日志里的 run_id、节点和异常类型。旧记录没有 `error_kind` 时，无法用新字段倒推历史根因。
+
+注意：工作流的 `model_calls` 只累计成功返回的子报告。如果模型调用后报告校验失败，部分费用无法从这个汇总反推。分类不改变最多两次模型输出校验尝试，也不自动重试整个图。
+
+### 22.4 小练习：只读代码，不写测试
+
+1. 在 `ReviewServiceImpl.createReview` 找到 GitHub 403、`stale` 两条分支，写下它们各自的 `Kind`。
+2. 在 `ReviewAnalyzer.analyze` 找到第一次校验失败后的纠正消息，以及第二次失败的异常类型。解释为什么不能直接把第一次错误当成最终结果。
+3. 在 `CollaborationGraph.failed` 找到存入 `Step` 的字段。解释为什么提示使用固定文案；再到 `/workflows` 看失败卡片上的 `error_kind`。没有新的失败记录时，只读代码即可，不必为练习额外调用模型。
+
+面试表达：我把工作流失败从单一 HTTP 502 拆成可持久化的安全分类，贯通 GitHub 证据、模型请求、输出校验和前端阶段展示；在异常路径保留部分结果并保护敏感原文。分类是排查线索，不是对上游根因的绝对证明。
+
+## 23. 仓库健康全景：给 Agent 一个仓库级证据入口
+
+### 23.1 为什么是下一步
+
+此前 Agent 能读取单个 Issue、PR 和 Job，但用户问「这个仓库目前有哪些待处理事项？」时，必须先自行提供每个对象的 URL。仓库健康入口先收集有限的仓库级上下文；聊天工具也能调用相同采集器。它是数据底座，不是模型对仓库质量的最终评分。
+
+### 23.2 从页面到数据库的执行路径
+
+```text
+POST /api/local-repo-health（Next.js 代理）
+ → RepoHealthController.create（参数校验）
+ → RepoHealthServiceImpl.create（协调采集和保存）
+ → RepoHealthCollector.collect（4 次 GitHub REST 请求）
+ → GitHubClient（目标固定为 api.github.com，Token 仅在服务端）
+ → RepoHealthVO → repo_health_snapshots（MyBatis-Plus）
+ → 页面展示/下载；GET 历史只读 SQLite，不请求 GitHub
+```
+
+`RepoHealthCollector` 先校验仓库主页 URL，只把匹配的 owner/repo 拼入固定的 GitHub API 路径。先读仓库元数据，校验 `full_name` 并取得 `default_branch`；身份不匹配时直接失败，避免跨仓库拼接证据。随后分别读取开放 Issue、开放 PR、默认分支近期 Actions run。GitHub 的 Issues API 也会包含 PR，因此代码检查 `pull_request` 字段并排除它。页面展示的每项链接由已验证的仓库地址与数字 ID 构造，不直接信任远端任意 URL。
+
+三类列表最多取第一页：Issue/PR 各 20 条，Run 10 条。`*_sample_count` 是采样数，`*_has_more` 表示观察到后续分页；即使 `has_more=false`，也只能说明本次查询没有看到下一页，不能把多次请求当成原子快照。某项 GitHub 请求失败时，保留其他已取到的数据并标记 `partial` 与 warning。失败项的采样数为零**不代表**仓库里没有该类对象。
+
+`RepoHealthServiceImpl` 在 GitHub 采集结束后才尝试保存 JSON 快照。数据库故障时仍返回快照并令 `report_saved=false`，供页面下载，不自动重发 GitHub 请求。列表/详情接口读取历史，不会调用模型或 GitHub。聊天的 `get_repo_health` 工具直接复用采集器，只把有限事实交给模型；用户主动创建独立报告时才保存。这样「工具读证据」和「报告入库」职责分开。
+
+### 23.3 为什么这一步有 Agent 开发价值
+
+模型擅长根据问题决定要不要调用 `get_repo_health`，但不应自己编造仓库总数、直接访问任意网络主机，或把部分采样说成完整事实。这里的工具边界、输入校验、证据上限、失败降级和历史快照，正是 Agent 工程里约束模型行为的关键。当前没有自动增量同步、仓库趋势、全量分页汇总或风险评分，后续继续补齐 DevFlow 的仓库健康能力。
+
+### 23.4 小练习：读代码与手动体验，不写测试
+
+1. 在 `RepoHealthCollector.collect` 画出四次 GitHub 请求的顺序，标出哪次失败会终止整个报告、哪三次失败会得到 `partial`。
+2. 找到排除 PR 的 `pull_request` 判断，解释如果删掉会怎样重复计算。
+3. 重启后端与前端，在 `/repo-health` 输入自己的仓库主页链接，观察 `sample_count`、`has_more`、`report_saved`。然后刷新历史并打开同一快照；说明为什么历史 GET 不应该重新请求 GitHub。
+
+面试表达：我在 Java Agent 后端实现仓库级只读证据采集，复用固定主机的 GitHub Client，将 Issue、PR 与 Actions Run 分开采样，显式表达分页与部分失败；独立报告持久化，聊天工具复用采集器。它为后续动态规划和仓库级问答提供事实入口，但目前不声称全量同步或自动合并判断。
+
+## 24. 安全草稿：把 Agent 的建议与 GitHub 写操作隔开
+
+### 24.1 本步解决什么问题
+
+Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库正文都不能直接取得外部写权限。`create_issue_comment_draft` 工具只写本地 SQLite 的 pending 草稿；真正发布由人打开 `/action-drafts`，核对目标和完整正文后输入独立密钥确认。后端的 confirm 从未注册成模型工具。
+
+`ToolRegistry.add(name, description, String... parameterNames)` 统一生成工具定义：零个参数用于 `get_utc_time`，一个参数用于 `get_github_issue`，两个参数用于草稿工具。它将每个名称放进 JSON Schema 的 `properties` 和 `required`，并设置 `additionalProperties=false`。工具定义只告诉模型**怎样调用**；真正的参数检查和业务动作仍由 `ToolRegistry.execute` 负责。之前为草稿工具单独手写 Schema，只是旧辅助方法限制为单参数，现已合并。
+
+### 24.2 两条执行链
+
+```text
+聊天 Agent → ToolRegistry.create_issue_comment_draft → ActionDraftServiceImpl.create
+          → 校验 GitHub Issue URL、读取开放状态 → action_drafts(pending)
+
+页面人工确认 → POST /api/action-drafts/{id}/confirm + X-Action-Approval-Key
+          → ActionDraftServiceImpl.confirm → 密钥/Token/Issue 状态校验
+          → UPDATE pending → executing（原子领取，只有一个请求成功）
+          → GitHubClient.postIssueComment → UPDATE published 或 unknown
+```
+
+创建时使用 `IssueEvidenceCollector.parse` 复用 URL 规则，并读取目标 Issue，拒绝 PR 编号和非开放 Issue。保存草稿失败就返回错误，此时不发 GitHub 写请求。`body` 最多 5000 字，页面展示原文；确认不会采纳模型另传的新正文，而是使用数据库里人看到的那份。
+
+确认接口要求 `.env` 中 `ACTION_APPROVAL_KEY` 至少 16 个字符，并要求 `GITHUB_TOKEN` 已配置且具备目标仓库 Issues 写权限。密钥在前端仅保存在当前组件状态，确认请求通过 header 发送；不要把它写进仓库、URL、聊天 Prompt 或浏览器长期存储。后端绑定 127.0.0.1，这是一套本地开发门禁，不是多用户生产级身份认证。
+
+`claim` 是带 `WHERE status='pending'` 的单条 UPDATE。两个同时到达的确认请求最多一个更新成功，另一请求得到 409。领取后网络超时可能意味着 GitHub 已经写入，因此记录 `unknown`，绝不自动重试。若服务在领取后崩溃，状态可能停留 `executing`；应人工到 GitHub 核对，不能盲目再次发布。取消只允许 pending 草稿，不调用 GitHub。
+
+### 24.3 哪些还没实现
+
+当前只支持开放 Issue 评论，没有评论编辑/删除、关闭 Issue、标签、PR 评论；状态与时间戳是基础操作记录，尚未有独立 AuditLog 事件表、用户账号和细粒度角色权限。GitHub 评论 API 成功返回 201 和评论 ID 才标记 published；数据库最终更新失败时，必须人工核对 GitHub。页面和服务不会自动恢复不确定状态。这些边界要在面试中据实说明。
+
+### 24.4 小练习（不用写测试）
+
+1. 在 `ToolRegistry` 找到 `create_issue_comment_draft`，说明为什么它不能调用 `confirm`。
+2. 在 `ActionDraftServiceImpl.confirm` 找到三个门槛：人工密钥、GitHub Token、pending 原子领取。说出删掉任意一项的后果。
+3. 先只创建草稿，打开历史阅读目标和正文，再取消；这个练习不会向 GitHub 发布评论。**不要为了练习点击“确认并发布”**，那是实际外部写操作。
+
+面试表达：我把模型建议限制为本地草稿，人工确认由独立密钥保护；用数据库条件更新防止并发重复执行，将超时标记为结果未知并禁止自动重试。这样模型不能自行跨越写操作边界，同时清楚承认缺少生产级用户鉴权和独立审计事件。
+
+## 25. 可审核的项目长期记忆
+
+### 25.1 为什么单独做记忆表
+
+现有 `search_knowledge` 检索手工导入文档，但没有强制按 GitHub 仓库隔离。将模型总结直接导入知识库，会使未经确认的结论参与检索，还可能把 A 仓库的经验带到 B 仓库。因此本步新建 `project_memories` 与独立 FTS5 索引，状态为 `pending → approved → revoked`。只有 approved 行进入索引，检索 SQL 再同时要求 `repo_url` 相同。
+
+### 25.2 调用链和事务
+
+```text
+用户明确要求记住 → ChatGraph → ToolRegistry.propose_project_memory
+  → ProjectMemoryServiceImpl.propose → 规范化 repo_url、脱敏、保存 pending
+人工打开 /project-memories → POST /approve + 审批密钥
+  → 条件 UPDATE pending→approved + 写 project_memory_fts（同一事务）
+以后跨会话问同一仓库 → ChatGraph → ToolRegistry.search_project_memory
+  → ProjectMemoryServiceImpl.search → 仓库过滤 + FTS5 关键词检索
+人工撤销 → 条件 UPDATE approved→revoked + 删除 FTS 索引（同一事务）
+```
+
+`ProjectMemoryMapper` 用参数绑定传入检索表达式和仓库 URL；检索词先经过 `KnowledgeText.terms` 分词和 `KnowledgeText.expression` 引号转义，不能由模型拼 SQL/MATCH 运算式。审批更新和索引写入处于同一数据库事务，任一步失败都回滚，避免“状态批准但搜不到”或“状态未批准却搜得到”。撤销也同时移出索引。`ACTION_APPROVAL_KEY` 与安全草稿共用本地人工门禁，后端必须至少配置 16 字符；批准/撤销没有注册为 Agent 工具。
+
+检索结果带 `id`、`repo_url`、`source_ref` 与原文。Agent 应引用记忆 ID 和来源，并对当前 Issue、PR、CI 状态再次使用 GitHub 工具核验。来源由提议者填写，审批人要检查真假；批准仅表示允许作为辅助上下文，不保证它永远正确。
+
+### 25.3 当前边界
+
+这是跨会话的仓库级关键词记忆；需要模型主动选择 `search_project_memory`，还不是每轮自动注入 Prompt。没有长对话摘要压缩、向量检索、过期策略、账号级权限或自动事实校验。系统提示词会提醒模型区分历史记忆和实时 GitHub 证据，但最终回答仍要人工核对。
+
+### 25.4 小练习（不写测试）
+
+1. 在 `/project-memories` 给自己的仓库创建一条候选，来源填写你能核对的 Issue/PR 链接。先搜索关键词，观察没有命中；配置 `ACTION_APPROVAL_KEY` 后批准，再搜索观察出现；撤销后再搜索观察消失。上述操作只改本地 SQLite，不向 GitHub 写入。
+2. 沿 `ToolRegistry → IProjectMemoryService → ProjectMemoryServiceImpl → ProjectMemoryMapper` 画出审批和检索两条调用链，指出真正的仓库隔离发生在哪一层。
+3. 在 `ChatGraph` 的系统提示词中找到“记忆是历史笔记，实时事实需重新核验”。解释为什么批准过的记忆也不能直接证明当前 PR 可合并。
+
+面试表达：我设计了候选、人工批准、撤销的记忆生命周期；批准与 FTS 索引同事务，检索按规范化仓库 URL 强制隔离。Agent 只可提议和召回，不能自行批准；把长期经验作为可追溯辅助证据，而不是实时事实。
