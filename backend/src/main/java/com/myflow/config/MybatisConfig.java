@@ -129,11 +129,22 @@ CREATE TABLE IF NOT EXISTS project_memories (
 """);
             statement.execute(
                     "CREATE INDEX IF NOT EXISTS idx_project_memories_repo ON"
-                        + " project_memories(repo_url,status)");
+                            + " project_memories(repo_url,status)");
             // 只给批准过的记忆建索引；撤销时同步删索引，候选永远不参与 Agent 检索。
             statement.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS project_memory_fts USING fts5(memory_id"
-                        + " UNINDEXED,search_terms,tokenize='unicode61')");
+                            + " UNINDEXED,search_terms,tokenize='unicode61')");
+            statement.execute(
+                    """
+CREATE TABLE IF NOT EXISTS weekly_reports (
+    id TEXT PRIMARY KEY, repo_url TEXT NOT NULL, week_start TEXT NOT NULL,
+    created_at TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
+    knowledge_document_id TEXT
+)
+""");
+            statement.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_weekly_reports_repo_week ON"
+                        + " weekly_reports(repo_url,week_start)");
         }
         return dataSource;
     }

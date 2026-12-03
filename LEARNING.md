@@ -1109,3 +1109,44 @@ ChatServiceImpl.chat
 3. 假设工具返回了 6000 字符的日志，解释 `tool_call_id` 为什么必须保留，以及模型为什么不能把 4000 字符的预览当作完整日志。
 
 面试表达：我在 LangGraph4j 两个模型调用入口加了消息字符预算与可追踪降级，优先移除旧会话轮次、显式标记工具证据截断，超限在本地拒绝。执行摘要展示结果；我明确区分字符估算和供应商 Token 窗口，后者仍需单独实现。
+
+## 28. 从历史研发报告生成可追溯周报
+
+### 28.1 为什么做这一阶段
+
+以前 Issue、PR、CI、工作流和仓库健康报告分别保存，但用户要自行串联一周发生了什么。本阶段新增 `/weekly-reports`：输入**仓库主页**和一个**UTC 周一**，后端在五张历史报告表里按 `repo_url` 和报告 `created_at` 过滤，最多取最近 30 条。模型只看到受控长度的摘要和来源 ID，不直接读取全表 payload。这是对**本地已保存报告**的二次总结；没有自动同步 GitHub，也不保证一周活动完整。
+
+### 28.2 从请求到知识沉淀的链路
+
+```text
+POST /api/weekly-reports
+  → WeeklyReportServiceImpl.create
+  → WeeklyReportMapper.selectEvidence：绑定 repo_url + UTC [周一, 下周一)
+  → 每条来源提取受控摘要并脱敏，编号 kind:report_id
+  → ChatModel.complete：生成 summary、highlights、risks、next_actions
+  → 服务端校验每个条目的 source_ids 均来自本次查询
+  → weekly_reports 保存草稿；失败仍把本次周报返回供下载
+
+用户核对内容并提供 ACTION_APPROVAL_KEY 后 POST /api/weekly-reports/{id}/publish
+  → 从已保存的草稿生成 Markdown，固定 source_ref=weekly-report:{id}
+  → KnowledgeServiceImpl.importDocument：文档、片段和 FTS 索引同事务
+  → weekly_reports 标记 published、记录 knowledge_document_id
+  → 项目知识库可搜索这份已确认周报
+```
+
+来源 ID 校验只能阻止模型凭空填一个不存在的 ID；**不能证明文字陈述一定被来源支持**。因此页面要求人工核对，后端还校验独立的 `ACTION_APPROVAL_KEY`，才写入知识库。确认写入是本地数据库操作，不会创建 GitHub 评论或推送代码。再次确认同一份已发布周报会直接返回已有文档；再次点击“生成”则创建新报告，可用于不同时间的重新总结。
+
+### 28.3 关键工程边界
+
+- `WeeklyReportMapper` 的仓库过滤同时要求仓库名本身或以 `仓库/` 开头，避免 `repo` 混入 `repo2`；时间范围采用左闭右开，边界报告只属于一个 UTC 周。
+- 五种来源可能重复描述同一事件；工作流报告和它的子报告也可能一起出现。页面明确显示每条来源，当前没有跨报告消歧。
+- 模型输出是草稿；没有来源时不调用模型，状态为 `insufficient_evidence`，不能发布。数据库保存失败不重新调用模型，用户仍可下载当前 JSON。
+- 知识库来源 `weekly-report:{id}` 固定；发布需人工点击和后端密钥校验，但当前没有登录身份和编辑审阅工作流，也没有定时任务，不能把它称为“自动周报”。
+
+### 28.4 小练习（不写测试）
+
+1. 在 `/repo-health` 为自己的仓库生成并保存一份快照，再去 `/weekly-reports` 填同一仓库主页和**该快照生成时间所在 UTC 周的周一**。查看“来源”里是否出现 `health:...`，再核对摘要是否只谈到了已保存的证据。生成会调用一次模型并可能收费。
+2. 先下载 JSON，检查 `report_saved`、`sources` 和每条 `source_ids`。核对后输入 `.env` 中配置的 `ACTION_APPROVAL_KEY` 并点击“确认并写入知识库”，再到 `/knowledge` 按周报关键词搜索。
+3. 阅读 `WeeklyReportServiceImpl.create → analyze → publish`，口头解释为什么生成和发布是两个不同操作，以及为什么模型不允许自己填写新来源 ID。
+
+面试表达：我把分散的研发分析报告组成一个可追溯的周报草稿链路，通过仓库与 UTC 周限定证据范围、限制输入条数和长度、校验模型引用 ID，并把人工确认后的周报导入版本化 FTS 知识库。当前基于本地历史报告手动触发，定时同步、语义一致性校验和更完整的人工审阅仍需后续实现。

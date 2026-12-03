@@ -20,3 +20,4 @@
 - ProjectMemory 候选按规范化 GitHub 仓库链接隔离；只有人工批准后才进入独立 FTS5 索引。Agent 工具可提议和按仓库检索，但不能批准或撤销。检索结果是历史经验，不是实时事实；尚无自动摘要压缩、Embedding 或过期治理。
 - ChatGraph 通过 MemoryContextAssembler 只在最新用户消息中明确出现唯一 GitHub 仓库时预加载已批准记忆；最多 3 条，每条有限截断，执行摘要只记录状态和记忆 ID。多个仓库不自动选择；记忆是低信任历史数据，实时事实仍需 GitHub 核验。检索失败不阻断聊天，不能声称已有精确 Token 预算。
 - ContextBudgeter 在 ChatGraph 两个模型调用入口控制 messages JSON 的 32000 字符上限；先移除最早会话历史，再显式截断过长工具正文，仍超限返回 422。统计写入执行摘要。它不计工具 schema、输出预留或供应商 Tokenizer，不能声称解决真实上下文长度限制。
+- WeeklyReportServiceImpl 仅按仓库与 UTC 周汇总本地保存的五类报告，最多 30 条，模型条目必须引用真实来源 ID；草稿保存失败仍返回可下载结果，用户提供 ACTION_APPROVAL_KEY 显式确认后才导入本地知识库。当前没有定时调度、全量 GitHub 同步、编辑审阅或账号级发布权限，不能称为自动周报。
