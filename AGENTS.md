@@ -18,3 +18,5 @@
 - Repo Health 采集 GitHub 开放 Issue/PR 与默认分支 Actions 运行的有限第一页；Issues API 必须排除 PR。数据是采样而非全量，部分失败保留其余来源并标记 partial。独立 POST 保存快照，GET 只读历史；聊天工具只采集，不保存独立快照。不声称已经实现增量同步、全仓库统计或合并许可。
 - ActionDraft 仅支持开放 Issue 评论。聊天工具只能保存 pending 草稿，不能调用 confirm。确认需本地独立 ACTION_APPROVAL_KEY 与 GitHub Token；数据库原子领取 pending 后最多发送一次写请求，网络/响应未知时标记 unknown 并禁止自动重试。状态不是完整审计事件，尚无多用户身份与权限体系；不要声称已实现全部 DevFlow 写操作。
 - ProjectMemory 候选按规范化 GitHub 仓库链接隔离；只有人工批准后才进入独立 FTS5 索引。Agent 工具可提议和按仓库检索，但不能批准或撤销。检索结果是历史经验，不是实时事实；尚无自动摘要压缩、Embedding 或过期治理。
+- ChatGraph 通过 MemoryContextAssembler 只在最新用户消息中明确出现唯一 GitHub 仓库时预加载已批准记忆；最多 3 条，每条有限截断，执行摘要只记录状态和记忆 ID。多个仓库不自动选择；记忆是低信任历史数据，实时事实仍需 GitHub 核验。检索失败不阻断聊天，不能声称已有精确 Token 预算。
+- ContextBudgeter 在 ChatGraph 两个模型调用入口控制 messages JSON 的 32000 字符上限；先移除最早会话历史，再显式截断过长工具正文，仍超限返回 422。统计写入执行摘要。它不计工具 schema、输出预留或供应商 Tokenizer，不能声称解决真实上下文长度限制。

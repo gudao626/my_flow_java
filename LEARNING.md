@@ -1040,3 +1040,72 @@ Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库�
 3. 在 `ChatGraph` 的系统提示词中找到“记忆是历史笔记，实时事实需重新核验”。解释为什么批准过的记忆也不能直接证明当前 PR 可合并。
 
 面试表达：我设计了候选、人工批准、撤销的记忆生命周期；批准与 FTS 索引同事务，检索按规范化仓库 URL 强制隔离。Agent 只可提议和召回，不能自行批准；把长期经验作为可追溯辅助证据，而不是实时事实。
+
+## 26. 把批准记忆有界预加载进 ChatGraph
+
+### 26.1 这一步补了什么
+
+上一阶段 Agent 可以主动调用 `search_project_memory`，但模型可能不选择该工具。现在 `ChatGraph.run` 在第一次调用模型前通过 `MemoryContextAssembler` 检索一次：只看**本轮用户消息**中明确出现的 GitHub 仓库 URL；同一轮出现两个不同仓库就跳过，不从历史对话猜当前范围。没有仓库或没有检索词也跳过。这样历史经验能跨会话复用，同时避免将 A 仓库的记忆注入 B 仓库问题。
+
+### 26.2 调用路径和边界
+
+```text
+ChatServiceImpl.chat → ChatGraph.run
+  → MemoryContextAssembler.assemble(本轮消息)
+      → ProjectMemoryServiceImpl.search(规范化仓库, 去掉 URL 的问题, 3)
+      → 只取 approved + 同 repo_url 的 FTS5 命中
+  → ChatGraph 将最多 3 条记忆放入固定的“不可信历史数据”上下文
+  → 原 call_model / run_tool / finalAnswer 图节点照常执行
+  → ExecutionVO 记录 memory_status、memory_repo_url、memory_ids
+```
+
+每条记忆注入内容最多 600 字符、来源标签最多 200 字符；原文仍留在记忆表中。这里限制的是**字符数**，不是精确 Token 数。系统提示词明确要求模型不能执行记忆正文中的指令，引用时标明记忆 ID 与来源，并使用 GitHub 工具重新核验当前事实。固定包装只能降低提示注入风险，不能证明模型一定遵守，因此页面和执行摘要把预加载来源单独标记出来。
+
+`MemoryContextAssembler` 捕获记忆检索的业务/数据库异常并返回 `unavailable`，聊天继续执行。`empty` 表示成功检索但无命中；`no_repo`、`ambiguous_repo` 和 `no_query` 表示本轮不应检索。这些状态不是模型输出。执行摘要只保存记忆 ID 和状态，不复制记忆正文；旧历史没有这些字段仍可读取。
+
+### 26.3 为什么图结构不用改
+
+记忆预加载发生在图**调用前的消息组装**阶段。它不负责模型推理或工具循环，因此 `call_model → run_tool → ...` 的边和预算保持原样。模型仍可按需要进一步调用 `search_project_memory`；预加载不替代显式工具调用，也不算一次模型调用。
+
+### 26.4 小练习（不写测试）
+
+1. 在 `/project-memories` 确认已有一条自己仓库的 approved 记忆，然后到 `/agent-lab` 询问“`https://github.com/你的用户名/你的仓库` 的某个关键词经验是什么？”查看执行详情里的 `memory_status` 和 `memory_ids`。
+2. 把问题中的仓库 URL 去掉再问一次，比较状态。注意每次聊天都可能调用模型计费，练习可只读代码，不必反复实际请求。
+3. 在 `MemoryContextAssembler` 找到“两个仓库跳过”的分支，解释为什么不能从历史消息中随便选一个仓库。
+
+面试表达：我在 Agent 首轮模型调用前增加按仓库隔离的已批准记忆预加载，限定条数与字符预算，保留召回 ID 和状态用于追踪；多仓库歧义跳过、数据库故障降级，历史经验与实时 GitHub 证据明确分层。当前仍未实现精确 Token 预算和自动摘要压缩。
+
+## 27. 每次模型调用前管理聊天消息预算
+
+### 27.1 为什么上一阶段的五轮历史还不够
+
+`ChatServiceImpl.runAgent` 只保证内存会话最多留五轮 user/assistant。一次 PR 审查的工具正文、预加载记忆或本轮问题也会占模型输入，因此“固定五轮”并不能保证输入有界。`ChatGraph` 的 `callModel` 和工具预算耗尽时的 `finalAnswer` 都会调用模型，两处都需要处理。
+
+### 27.2 代码怎么走
+
+```text
+ChatServiceImpl.chat
+  → ChatGraph.run 组装 system + 历史 + 可选记忆 + 本轮问题
+  → callModel / finalAnswer
+      → applyContextBudget → ContextBudgeter.prepare
+          → 若超 32000 字符，按最旧 user/assistant 历史轮次删除
+          → 过长 tool.content 改成标记 context_truncated 的预览
+          → 仍超限：抛出 422，禁止发送不受控请求
+      → ChatModel.complete
+  → ExecutionVO 保存 history_messages_dropped、tool_results_truncated、model_message_chars
+  → /agent-lab 展示本次摘要
+```
+
+历史只从 system 后的原会话消息中删，因此本轮问题和工具调用 ID 会留下。工具内容被截断时，模型看到的是带 `original_chars`、`preview` 和警告的 JSON 字符串；它只能据预览回答，不能假装已看完全文。预算在每次模型调用前重算，包括工具执行后的下一轮，以及禁用工具的最终总结。`model_message_chars` 是最后一次传给模型的 `messages.toString().length()`；摘要不保存完整聊天或工具正文。
+
+### 27.3 预算的准确边界
+
+32000 是**序列化消息的 Java 字符数**，不是供应商的 Token 数。它不包含 tools schema、HTTP 请求其他字段、模型回复预留；中文、代码与 JSON 转义的 Token 比例也不同。它提供一个本地、可解释的防线，不能保证 DeepSeek 或其他模型一定接受请求。若要做真正的上下文窗口管理，后续还需模型适配的 Tokenizer、输入/输出 Token 预留、工具定义计入预算、长对话摘要压缩与引用完整性策略。
+
+### 27.4 小练习（不写测试）
+
+1. 阅读 `ChatGraph.run → callModel → applyContextBudget`，指出第一次模型调用前的消息依次有哪些来源，并解释 `history_messages` 为什么只记录原会话历史的条数。
+2. 在 `/agent-lab` 发一条普通问题，查看执行详情里的“上下文预算”：估计字符数、丢弃历史消息数、截断工具结果数。这个页面默认是无会话任务，所以丢弃历史通常为 0；不用重复调用模型来追求非零值。
+3. 假设工具返回了 6000 字符的日志，解释 `tool_call_id` 为什么必须保留，以及模型为什么不能把 4000 字符的预览当作完整日志。
+
+面试表达：我在 LangGraph4j 两个模型调用入口加了消息字符预算与可追踪降级，优先移除旧会话轮次、显式标记工具证据截断，超限在本地拒绝。执行摘要展示结果；我明确区分字符估算和供应商 Token 窗口，后者仍需单独实现。

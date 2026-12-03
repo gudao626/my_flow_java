@@ -86,6 +86,13 @@ public class ChatServiceImpl implements IChatService {
         execution.setToolRounds(state.path("tool_rounds").asInt());
         execution.setToolCallsUsed(state.path("tool_calls_used").asInt());
         execution.setFinishReason(state.path("finish_reason").asText());
+        execution.setMemoryStatus(state.path("memory_status").asText("no_repo"));
+        execution.setMemoryRepoUrl(state.path("memory_repo_url").asText(null));
+        for (JsonNode id : state.path("memory_ids")) execution.getMemoryIds().add(id.asText());
+        execution.setHistoryMessagesDropped(state.path("history_messages_dropped").asInt());
+        execution.setToolResultsTruncated(state.path("tool_results_truncated").asInt());
+        execution.setModelMessageChars(state.path("model_message_chars").asInt());
+        execution.setContextBudgetMode("character_estimate");
 
         for (JsonNode event : state.path("tool_events")) {
             execution
