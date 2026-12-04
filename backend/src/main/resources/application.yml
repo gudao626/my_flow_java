@@ -12,6 +12,11 @@ spring:
     import: "optional:file:./.env[.properties],optional:file:../.env[.properties]"
   jackson:
     default-property-inclusion: always
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:myflow}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:}
 springdoc:
   swagger-ui:
     path: /docs
@@ -21,4 +26,5 @@ myflow:
   llm-model: ${LLM_MODEL:}
   github-token: ${GITHUB_TOKEN:}
   action-approval-key: ${ACTION_APPROVAL_KEY:}
-  database: ${MYFLOW_DATABASE:data/myflow.sqlite3}
+  weekly-report-repos: ${WEEKLY_REPORT_REPOS:}
+  weekly-report-cron: ${WEEKLY_REPORT_CRON:0 0 9 * * MON}

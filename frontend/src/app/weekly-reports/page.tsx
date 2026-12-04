@@ -10,6 +10,8 @@ type Report = { report_id: string; repo_url: string; week_start: string; week_en
   summary: string; model_calls: number; sources: Source[]; highlights: Point[]; risks: Point[];
   next_actions: Point[]; warnings: string[]; limitations: string[] };
 type Page = { total: number; limit: number; offset: number; items: Report[] };
+type Schedule = { enabled: boolean; cron: string; zone: string; target_week_start: string; repos: string[];
+  recent_runs: { repo_url: string; week_start: string; status: string; report_id?: string | null; started_at: string; finished_at?: string | null }[] };
 const button = "rounded-lg border px-4 py-2 text-sm hover:bg-indigo-50 disabled:opacity-40";
 
 function mondayUtc() {
@@ -36,6 +38,7 @@ export default function WeeklyReportsPage() {
   const [report, setReport] = useState<Report | null>(null); const [page, setPage] = useState<Page | null>(null);
   const [busy, setBusy] = useState(true); const [error, setError] = useState("");
   const [approvalKey, setApprovalKey] = useState("");
+  const [schedule, setSchedule] = useState<Schedule | null>(null);
   const [historyError, setHistoryError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -43,6 +46,9 @@ export default function WeeklyReportsPage() {
       .then(data => { if (!controller.signal.aborted) setPage(data); })
       .catch(() => { if (!controller.signal.aborted) setHistoryError("历史读取失败，请检查后端。 "); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    void read<Schedule>("/api/local-weekly-reports?action=schedule", { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setSchedule(data); })
+      .catch(() => { /* 调度状态不可用时，手动生成仍可继续。 */ });
     return () => controller.abort();
   }, []);
   async function act(action: () => Promise<void>) {
@@ -62,7 +68,7 @@ export default function WeeklyReportsPage() {
   }
   return <main className="min-h-screen bg-slate-50 px-5 py-10 text-slate-900"><div className="mx-auto max-w-5xl space-y-6">
     <nav className="flex gap-4 text-sm text-indigo-700"><Link href="/agent-lab">← 执行工作台</Link><Link href="/knowledge">知识库</Link></nav>
-    <header><h1 className="text-3xl font-bold">研发周报与沉淀</h1><p className="mt-2 text-sm text-slate-600">按 UTC 周汇总本地已保存的研发报告。生成后先核对，再手动写入知识库；目前不定时运行。</p></header>
+    <header><h1 className="text-3xl font-bold">研发周报与沉淀</h1><p className="mt-2 text-sm text-slate-600">按 UTC 周汇总本地已保存的研发报告。定时任务只生成待审核草稿，写入知识库仍需人工确认。</p></header>
     <form className="space-y-3 rounded-2xl border bg-white p-6" onSubmit={event => { event.preventDefault(); void act(async () => {
       const data = await read<Report>("/api/local-weekly-reports", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ repo_url: repo.trim(), week_start: week }) });
@@ -73,6 +79,20 @@ export default function WeeklyReportsPage() {
       <label className="block text-sm font-medium">周一日期（UTC）</label><input required type="date" value={week} onChange={event => setWeek(event.target.value)} className="rounded-lg border p-3" />
       <div><button disabled={busy} className={button}>生成周报</button></div>
     </form>
+    <section className="space-y-3 rounded-2xl border bg-white p-6"><h2 className="text-lg font-semibold">后台定时生成</h2>
+      {!schedule ? <p className="text-sm text-slate-500">调度状态尚未加载。手动生成不受影响。</p> : <>
+        <p className="text-sm">{schedule.enabled ? `已启用：${schedule.repos.length} 个仓库` : "未启用：在根目录 .env 配置 WEEKLY_REPORT_REPOS 后重启后端。"}</p>
+        <p className="text-xs text-slate-500">计划：{schedule.cron}（{schedule.zone}）· 当前目标为上一完整 UTC 周：{schedule.target_week_start}。重启后不会自动补齐更早周次。</p>
+        {schedule.repos.map(item => <p key={item} className="break-all font-mono text-xs text-indigo-700">{item}</p>)}
+        {schedule.enabled && <div className="flex flex-wrap items-center gap-3"><input type="password" autoComplete="off" value={approvalKey} onChange={event => setApprovalKey(event.target.value)} placeholder="人工确认密钥" className="rounded-lg border p-2 text-sm" />
+          <button disabled={busy || !approvalKey} className={button} onClick={() => {
+            if (!window.confirm("立即处理上一个完整 UTC 周？可能调用模型并产生费用；同仓库同周只处理一次。")) return;
+            void act(async () => { setSchedule(await read<Schedule>("/api/local-weekly-reports?action=trigger", { method: "POST", headers: { "X-Action-Approval-Key": approvalKey } })); setApprovalKey(""); try { await history(0); } catch { setHistoryError("调度已执行，但历史刷新失败。"); } });
+          }}>立即处理上周</button></div>}
+        {schedule.recent_runs.map(item => <p key={`${item.repo_url}:${item.week_start}`} className="break-all text-xs text-slate-600">{item.week_start} · {item.repo_url} · {item.status}{item.report_id ? ` · ${item.report_id}` : ""}</p>)}
+        <p className="text-xs text-slate-500">started 长时间不结束或 failed/save_failed 时不会自动重试，请先人工检查日志和已有报告，避免重复计费。</p>
+      </>}
+    </section>
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     <div className="grid gap-6 lg:grid-cols-[1fr_2fr]"><section className="space-y-3 rounded-2xl border bg-white p-6">
       <h2 className="text-lg font-semibold">历史周报</h2>{historyError && <p className="text-sm text-amber-700">{historyError}</p>}

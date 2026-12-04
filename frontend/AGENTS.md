@@ -92,11 +92,11 @@ src/
 ## Contributing
 
 `/workflows` uses `/api/local-workflows` for the controlled optional Issue + PR + CI graph.
-`/repo-health` uses `/api/local-repo-health` for bounded GitHub repository snapshots. Show sample counts and pagination limits, keep partial warnings, and never imply sample counts are repository totals. History GET only reads saved SQLite snapshots; a save failure must leave the current downloadable report visible.
+`/repo-health` uses `/api/local-repo-health` for bounded GitHub repository snapshots. Show sample counts and pagination limits, keep partial warnings, and never imply sample counts are repository totals. History GET only reads saved MySQL snapshots; a save failure must leave the current downloadable report visible.
 `/action-drafts` displays exact pending Issue comment text and target before explicit human confirmation. The approval key stays only in component state and is sent solely on confirm. Never auto-confirm, retry confirm, or present `unknown` as a failed write; GitHub may already contain the comment. Agent tools may create local drafts but cannot publish.
 `/project-memories` manages pending, approved and revoked per-repository notes through `/api/local-project-memories`. Approval key stays in component state, is never placed in a URL, and is sent only on approve/revoke. Search only approved memories for the selected repository; show source references and never present a memory as live GitHub evidence.
 `/agent-lab` execution details display memory_status, memory_repo_url and memory_ids when present. Old records may lack these fields. A matched memory only says approved historical notes were preloaded; it never proves that current GitHub facts are correct.
-`/weekly-reports` reads saved local reports for one repository and UTC week. Keep report generation separate from explicit knowledge publication, show source IDs and historical-data limitations, and preserve an unsaved generated report for local download. Keep the approval key only in component state and send it only on publish. The page does not schedule jobs or fetch live GitHub data.
+`/weekly-reports` reads saved local reports for one repository and UTC week. Keep report generation separate from explicit knowledge publication, show source IDs and historical-data limitations, and preserve an unsaved generated report for local download. Show backend schedule status and allow a key-protected manual trigger for the previous UTC week; configured schedules run in Java, not in the browser. Keep the approval key only in component state and send it only on publish or trigger. The page does not fetch live GitHub data.
 `/agent-lab` also displays optional context budget metrics from the execution summary. They count serialized message characters, dropped session-history messages and truncated tool bodies, not exact model tokens or all request bytes. Old records may lack these fields.
 Planner and Observer are deterministic rules; Issue/PR/CI nodes reuse existing model analyses.
 Issue URL is optional and must be same repo; never imply user-supplied Issue is verified as
@@ -114,7 +114,7 @@ or run the graph. A candidate is not proof that all required checks are covered.
 paginated metadata/details and lexical search. File reading happens in the browser;
 the backend receives user-provided text, never a server filesystem path or URL to fetch.
 Render all imported/retrieved text escaped. Preserve successful import results if
-refreshing the list fails. Search is FTS5/BM25, not semantic/vector search. Only the current
+refreshing the list fails. Search uses a MySQL term index and frequency ranking, not semantic/vector search. Only the current
 document for each source_ref is searchable; old versions remain viewable and can be
 activated explicitly. New imports activate on success; duplicate imports do not activate.
 After switching, clear old search results and keep successful responses on list refresh
@@ -138,7 +138,7 @@ Only claim saved when report_saved is true. Reports never execute fixes.
 
 The `/pr-review` page displays structured findings, evidence, CI and limitations.
 Its fixed `/api/local-review` proxy calls Java Spring Boot `/api/reviews`. Reports are
-downloadable locally and persisted in the SQLite `reviews` table with independent
+downloadable locally and persisted in the MySQL `reviews` table with independent
 review IDs. `/api/local-review` GET proxies paginated history and report details.
 History reads must never trigger a new model call. These are review reports,
 not chat execution traces; the two histories remain separate.

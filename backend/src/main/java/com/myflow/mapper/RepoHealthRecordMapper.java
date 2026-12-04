@@ -11,6 +11,6 @@ import java.util.List;
 public interface RepoHealthRecordMapper extends BaseMapper<RepoHealthRecord> {
     @Select(
             "SELECT id,source_url,status,created_at,payload FROM repo_health_snapshots ORDER BY"
-                + " rowid DESC LIMIT #{limit} OFFSET #{offset}")
+                + " seq DESC LIMIT #{limit} OFFSET #{offset}")
     List<RepoHealthRecord> selectHistory(@Param("limit") int limit, @Param("offset") int offset);
 }

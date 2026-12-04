@@ -31,6 +31,6 @@ public interface ActionDraftMapper extends BaseMapper<ActionDraft> {
 
     @Select(
             "SELECT id,issue_url,body,status,created_at,updated_at,comment_url FROM action_drafts"
-                + " ORDER BY rowid DESC LIMIT #{limit} OFFSET #{offset}")
+                + " ORDER BY seq DESC LIMIT #{limit} OFFSET #{offset}")
     List<ActionDraft> selectHistory(@Param("limit") int limit, @Param("offset") int offset);
 }

@@ -23,7 +23,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.*;
 
-/** 真正运行 Spring MVC + LangGraph4j + SQLite，只有模型/GitHub 被替换。 */
+/** 真正运行 Spring MVC + LangGraph4j + MySQL，只有模型/GitHub 被替换。 */
 @SpringBootTest
 @AutoConfigureMockMvc
 class FlowApiTest {
@@ -38,8 +38,9 @@ class FlowApiTest {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        String path = "target/test-data/" + UUID.randomUUID() + ".sqlite3";
-        registry.add("myflow.database", () -> path);
+        MysqlTestDatabase.register(registry);
+        // 与开发机 .env 解耦：本用例明确验证“未配置审批密钥”的返回语义。
+        registry.add("myflow.action-approval-key", () -> "");
     }
 
     @BeforeEach

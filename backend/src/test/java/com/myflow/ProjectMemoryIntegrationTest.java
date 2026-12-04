@@ -19,9 +19,7 @@ class ProjectMemoryIntegrationTest {
 
     @DynamicPropertySource
     static void config(DynamicPropertyRegistry registry) {
-        registry.add(
-                "myflow.database",
-                () -> "target/test-data/memory-" + UUID.randomUUID() + ".sqlite3");
+        MysqlTestDatabase.register(registry);
         registry.add("myflow.action-approval-key", () -> KEY);
     }
 

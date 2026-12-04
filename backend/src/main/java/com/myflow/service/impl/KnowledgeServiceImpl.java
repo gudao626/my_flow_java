@@ -53,14 +53,13 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
             return toVO(documents.selectVersion(document.getId()), true);
         // 三种数据必须同时提交：文档、片段、全文索引；任意一步失败都会回滚。
         for (var part : parts) {
+            var counts = KnowledgeText.frequencies(KnowledgeText.terms(part.getContent()));
             if (chunks.insert(part) != 1
-                    || chunks.insertIndex(
-                                    part.getId(),
-                                    String.join(" ", KnowledgeText.terms(part.getContent())))
-                            != 1) throw new BusinessException(503, "文档索引写入失败。");
+                    || (!counts.isEmpty() && chunks.insertIndex(part.getId(), counts) != counts.size()))
+                throw new BusinessException(503, "文档索引写入失败。");
         }
         // 所有片段与索引写好后才切换指针；若事务失败，旧版继续生效。
-        if (documents.activateVersion(document.getId()) != 1)
+        if (documents.activateVersion(document.getId()) < 1)
             throw new BusinessException(503, "当前文档版本设置失败。");
         document.setActive(true);
         return toVO(document, false);
@@ -78,7 +77,9 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
     public KnowledgeDocumentVO activateVersion(UUID id) {
         // 单条写语句从真实文档中读取 source_ref，浏览器不能伪造来源指向其他文档。
         // 先写后读，也避免先读取旧状态再升级为写事务带来的竞争窗口。
-        if (documents.activateVersion(id.toString()) != 1)
+        // MySQL 的 UPSERT：插入返回 1，更新返回 2，重复选择同一版本可能返回 0。
+        int changed = documents.activateVersion(id.toString());
+        if (changed == 0 && documents.selectVersion(id.toString()) == null)
             throw new BusinessException(404, "知识文档不存在。");
         return toVO(documents.selectVersion(id.toString()), false);
     }
@@ -99,12 +100,13 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
     public KnowledgeSearchVO search(String query, int limit) {
         if (query == null || query.isBlank() || query.length() > 500 || limit < 1 || limit > 10)
             throw new BusinessException(422, "检索词须为 1～500 字符，limit 须为 1～10。");
-        // 查询去重并限制词数；建立索引时保留重复词，供 BM25 统计词频。
+        // 查询去重并限制词数；索引保留每个词的出现次数用于排序。
         var terms = KnowledgeText.terms(query).stream().distinct().limit(16).toList();
+        if (terms.isEmpty()) throw new BusinessException(422, "检索词需包含中文、英文或数字。");
         var result = new KnowledgeSearchVO();
         result.setQuery(query.strip());
         result.setTerms(terms);
-        result.setHits(chunks.search(KnowledgeText.expression(terms), limit));
+        result.setHits(terms.isEmpty() ? List.of() : chunks.search(terms, limit));
         result.setStatus(result.getHits().isEmpty() ? "empty" : "matched");
         for (var hit : result.getHits())
             hit.setCitationId("K:" + hit.getDocumentId() + ":" + hit.getChunkIndex());

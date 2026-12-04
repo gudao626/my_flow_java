@@ -24,8 +24,7 @@ class KnowledgeTest {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        String path = "target/test-data/knowledge-" + UUID.randomUUID() + ".sqlite3";
-        registry.add("myflow.database", () -> path);
+        MysqlTestDatabase.register(registry);
         registry.add("myflow.llm-api-key", () -> "private-test-key");
     }
 
@@ -106,20 +105,19 @@ class KnowledgeTest {
     }
 
     @Test
-    void startupBackfillChoosesLatestButDoesNotOverrideManualChoice() throws Exception {
+    void schemaInitializationDoesNotOverrideManualChoice() throws Exception {
         var request = request("migrationfirst");
         request.setSourceRef("migration-" + UUID.randomUUID());
         var first = knowledge.importDocument(request);
         request.setContent("migrationsecond");
         var second = knowledge.importDocument(request);
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-        jdbc.update("DELETE FROM knowledge_sources WHERE source_ref=?", request.getSourceRef());
-        // 模拟升级时旧文档存在，但没有对应的当前版本指针。
-        new com.myflow.config.MybatisConfig().dataSource(config);
+        // 重复执行幂等建表，不应覆盖已选的当前版本。
+        new com.myflow.config.MybatisConfig().initializeDatabase(dataSource).afterPropertiesSet();
         Assertions.assertTrue(
                 knowledge.getDocument(UUID.fromString(second.getDocumentId())).isActive());
         knowledge.activateVersion(UUID.fromString(first.getDocumentId()));
-        new com.myflow.config.MybatisConfig().dataSource(config);
+        new com.myflow.config.MybatisConfig().initializeDatabase(dataSource).afterPropertiesSet();
         Assertions.assertTrue(
                 knowledge.getDocument(UUID.fromString(first.getDocumentId())).isActive());
         Assertions.assertFalse(
@@ -233,16 +231,17 @@ class KnowledgeTest {
     }
 
     @Test
-    void failureAfterFirstIndexInsertRollsBackDocumentChunksAndFts() {
+    void failureAfterFirstIndexInsertRollsBackDocumentChunksAndTerms() {
         var previousRequest = request("previouscurrentversion");
         previousRequest.setSourceRef("rollback-source-" + UUID.randomUUID());
         var previous = knowledge.importDocument(previousRequest);
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-        long before = jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_fts", Long.class);
+        long before = jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_terms", Long.class);
         jdbc.execute(
-                "CREATE TRIGGER knowledge_test_abort BEFORE INSERT ON knowledge_chunks "
-                        + "WHEN NEW.chunk_index=2 AND NEW.content LIKE '%rollbackmarker%' "
-                        + "BEGIN SELECT RAISE(ABORT,'simulate second chunk failure'); END");
+                "CREATE TRIGGER knowledge_test_abort BEFORE INSERT ON knowledge_chunks FOR EACH ROW "
+                        + "BEGIN IF NEW.chunk_index=2 AND NEW.content LIKE '%rollbackmarker%' "
+                        + "THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='simulate second chunk failure'; "
+                        + "END IF; END");
         var request = request("rollbackmarker ".repeat(200));
         request.setSourceRef(previousRequest.getSourceRef());
         try {
@@ -255,7 +254,7 @@ class KnowledgeTest {
                             Integer.class,
                             request.getTitle()));
             Assertions.assertEquals(
-                    before, jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_fts", Long.class));
+                    before, jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_terms", Long.class));
             Assertions.assertTrue(
                     knowledge.getDocument(UUID.fromString(previous.getDocumentId())).isActive());
             Assertions.assertEquals(

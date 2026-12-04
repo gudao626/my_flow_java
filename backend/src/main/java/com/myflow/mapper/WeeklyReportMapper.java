@@ -11,7 +11,7 @@ import java.util.Map;
 public interface WeeklyReportMapper extends BaseMapper<WeeklyReportRecord> {
     @Select(
             "SELECT id,repo_url,week_start,created_at,status,payload,knowledge_document_id FROM"
-                + " weekly_reports ORDER BY rowid DESC LIMIT #{limit} OFFSET #{offset}")
+                + " weekly_reports ORDER BY seq DESC LIMIT #{limit} OFFSET #{offset}")
     List<WeeklyReportRecord> selectHistory(@Param("limit") int limit, @Param("offset") int offset);
 
     @Update(
@@ -24,11 +24,11 @@ public interface WeeklyReportMapper extends BaseMapper<WeeklyReportRecord> {
             """
 SELECT kind,id,source_url,created_at,payload FROM (
  SELECT 'workflow' kind,id,source_url,created_at,payload FROM workflow_runs
- UNION ALL SELECT 'review',id,source_url,json_extract(payload,'$.created_at'),payload FROM reviews
+ UNION ALL SELECT 'review',id,source_url,JSON_UNQUOTE(JSON_EXTRACT(payload,'$.created_at')),payload FROM reviews
  UNION ALL SELECT 'issue',id,source_url,created_at,payload FROM issue_triages
  UNION ALL SELECT 'ci',id,source_url,created_at,payload FROM ci_diagnoses
  UNION ALL SELECT 'health',id,source_url,created_at,payload FROM repo_health_snapshots
-) WHERE (lower(source_url)=lower(#{repoUrl}) OR substr(lower(source_url),1,length(#{prefix}))=lower(#{prefix}))
+) evidence WHERE (lower(source_url)=lower(#{repoUrl}) OR substr(lower(source_url),1,length(#{prefix}))=lower(#{prefix}))
   AND created_at >= #{start} AND created_at < #{end}
 ORDER BY created_at DESC LIMIT 30
 """)

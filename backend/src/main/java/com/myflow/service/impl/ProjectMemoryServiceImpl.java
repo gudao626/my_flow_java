@@ -89,7 +89,8 @@ public class ProjectMemoryServiceImpl implements IProjectMemoryService {
         if (records.approve(id, Instant.now().toString()) != 1)
             throw new BusinessException(409, "只有待审批候选可以批准。");
         // 状态与索引在同一事务；索引失败会回滚批准，避免状态和召回范围不一致。
-        if (records.index(id, String.join(" ", KnowledgeText.terms(row.getContent()))) != 1)
+        var counts = KnowledgeText.frequencies(KnowledgeText.terms(row.getContent()));
+        if (records.index(id, counts) != counts.size())
             throw new BusinessException(503, "记忆索引写入失败。");
         return get(id);
     }
@@ -129,11 +130,12 @@ public class ProjectMemoryServiceImpl implements IProjectMemoryService {
         if (query == null || query.isBlank() || query.length() > 200 || limit < 1 || limit > 5)
             throw new BusinessException(422, "检索词需为 1～200 字，limit 需为 1～5。");
         var terms = KnowledgeText.terms(query).stream().distinct().limit(12).toList();
+        if (terms.isEmpty()) throw new BusinessException(422, "检索词需包含中文、英文或数字。");
         var result = new ProjectMemoryVO.Search();
         result.setRepoUrl(repo);
         result.setQuery(query.trim());
         result.setHits(
-                records.search(repo, KnowledgeText.expression(terms), limit).stream()
+                (terms.isEmpty() ? java.util.List.<ProjectMemory>of() : records.search(repo, terms, limit)).stream()
                         .map(this::toVO)
                         .toList());
         result.setStatus(result.getHits().isEmpty() ? "empty" : "matched");

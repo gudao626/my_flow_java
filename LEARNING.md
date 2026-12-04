@@ -25,7 +25,7 @@ com.myflow
 
 和黑马点评相似的部分是 Controller → Service 接口 → ServiceImpl → Mapper → 数据库。
 本项目还多出 Agent/LLM/GitHub 协议层。Agent 图仍使用 JsonNode 表示模型消息，但聊天和报告接口已经返回明确的 VO。
-数据库仍是 SQLite，模型 HTTP 客户端和 LangGraph4j 仍保留，没有为了代码风格引入 Redis 或换成 MySQL。
+当前数据库已迁到 MySQL；模型 HTTP 客户端和 LangGraph4j 仍保留。旧 SQLite 文件只供一次性迁移与回退核对。
 
 ## 2. 五类对象的区别
 
@@ -77,7 +77,7 @@ ChatController.chat
       → IExecutionService.saveExecution
           → ExecutionServiceImpl
           → ExecutionRecordMapper.insert
-          → SQLite
+          → MySQL
   → Result.ok(ChatResponseVO)
 ```
 
@@ -193,7 +193,7 @@ Wrappers.<ExecutionRecord>lambdaQuery()
 第一个参数控制是否加入筛选条件；没有 finishReason 就不追加等值条件。
 方法引用 getFinishReason 对应实体属性，比拼接用户输入作为字段名安全。
 
-Mapper 的 @Select 只补充 LIMIT/OFFSET 与 rowid 排序，`#{limit}` 是绑定参数，不是文本替换。
+Mapper 的 @Select 只补充 LIMIT/OFFSET 与 `seq` 排序，`#{limit}` 是绑定参数，不是文本替换；`seq` 保存了旧库的插入顺序。
 `@Transactional(readOnly=true)` 让总数与当前页来自同一读事务。跨页请求之间有新写入，offset 仍可能移动。
 
 ## 9. PR 审查的路线
@@ -322,7 +322,7 @@ POST /api/ci/diagnoses
           → CiDiagnosisRecord：组装数据库行
           → save(record)：MyBatis-Plus 通用新增
           → CiDiagnosisRecordMapper.insert
-          → SQLite 的 ci_diagnoses 表
+          → MySQL 的 ci_diagnoses 表
   → Result<CiDiagnosisVO>
 ```
 
@@ -345,7 +345,7 @@ POST /api/ci/diagnoses
 
 列负责检索，payload 保留报告结构。当前不存原始完整日志或临时下载地址，也没有向量检索能力。未来需要针对单条假设做复杂统计时，可以再拆分结构。
 
-`MybatisConfig` 用 CREATE TABLE IF NOT EXISTS 增量建表，已有 executions、reviews 继续保留。数据库位置由 `.env` 配置和启动目录决定；使用根目录启动脚本时默认是 backend/data/myflow.sqlite3。
+`MybatisConfig` 在 MySQL 上执行 `schema-mysql.sql` 的 `CREATE TABLE IF NOT EXISTS`，已有 executions、reviews 等记录继续保留。连接参数从根目录 `.env` 读取，默认连接本机 `myflow` 库；旧 SQLite 文件仅供迁移。
 
 ### 15.4 保存成功和分析成功是两个状态
 
@@ -536,12 +536,12 @@ GET 列表和详情只读取数据库，不访问 GitHub 或模型。列表分�
 POST /api/knowledge/documents
   → KnowledgeController → KnowledgeServiceImpl.importDocument
   → 脱敏并统一换行 → 版本哈希、稳定 ID → KnowledgeText.split
-  → knowledge_documents + knowledge_chunks + knowledge_fts，在同一事务中提交
+  → knowledge_documents + knowledge_chunks + knowledge_terms，在同一事务中提交
 
 页面检索（固定流程，不调用模型）
 GET /api/knowledge/search?q=启动后端
   → KnowledgeText.terms → 生成安全 MATCH 表达式
-  → KnowledgeChunkMapper.search → FTS5 + BM25 → 带来源的片段
+  → KnowledgeChunkMapper.search → MySQL 词项倒排表 + 词频排序 → 带来源的片段
 
 聊天问答（进入现有 Graph）
 POST /api/chat
@@ -558,7 +558,7 @@ POST /api/chat
 
 正文最多 60000 个 Java 字符。程序基础脱敏并将 CRLF/CR 转成 LF，再计算 SHA-256。这个 content_hash 标识导入的脱敏文本版本，不是 Git commit SHA，也不证明来源标签真实。
 
-相同标题、来源标签和脱敏正文得到相同文档 ID；INSERT OR IGNORE 避免重复建立片段和索引。正文变化得到新文档记录，旧版本继续保留。第 18 节增加版本指针后，同一来源只检索当前版，历史版仍能查看和切回。
+相同标题、来源标签和脱敏正文得到相同文档 ID；`INSERT IGNORE` 避免重复建立片段和索引。正文变化得到新文档记录，旧版本继续保留。第 18 节增加版本指针后，同一来源只检索当前版，历史版仍能查看和切回。
 
 ### 17.4 为什么分段并保留重叠
 
@@ -574,9 +574,9 @@ CHUNK_SIZE=1200、OVERLAP=200，单位是 Java UTF-16 字符；边界会避开�
 |---|---|---|
 | knowledge_documents | 标题、来源、版本哈希、完整脱敏正文、片段数 | 文档详情与版本定位 |
 | knowledge_chunks | 分段原文和行号 | 命中后返回可核对证据 |
-| knowledge_fts | 片段 ID、预处理后的检索词 | 全文倒排索引和 BM25 排序 |
+| knowledge_terms | 词项、片段 ID、出现次数 | MySQL 倒排索引和词频排序 |
 
-前两张是普通表，第三张是 SQLite FTS5 虚拟表。并不是用 SQL LIKE 扫描所有文档。KnowledgeDocument.Chunk 是放在同一文件里的静态子实体，对应另一张表，两个 Mapper 分别负责文档和片段/索引。
+三张都是 MySQL 普通表。`knowledge_terms` 的 `(term, chunk_id)` 是主键；查询先按词命中片段，再连接文档和当前版本指针，并不是用 SQL LIKE 扫描所有文档。KnowledgeDocument.Chunk 是静态子实体，两个 Mapper 分别负责文档和片段/索引。
 
 importDocument 上的 @Transactional 保证全部提交或全部回滚。索引写入一半失败时，不能留下只有元数据但搜不到正文的半成品。这里可以用事务，因为全部是本地数据库操作，没有等待外部模型或 GitHub。
 
@@ -586,9 +586,9 @@ importDocument 上的 @Transactional 保证全部提交或全部回滚。索引�
 
 这能支持简单的中文关键词检索，但不是专业中文分词器。单字、同义词或改写问题可能不能命中；提问时用简短、贴近正文的关键词。标题是元数据，当前全文索引只覆盖正文片段。
 
-SQL 使用 #{expression} 参数绑定，同时每个 FTS 查询词加引号，用户写的运算符不会直接成为 MATCH 表达式语法。
+SQL 的 `IN` 列表由 MyBatis `<foreach>` 生成，每个词使用 `#{term}` 参数绑定；用户输入不会直接拼成 SQL 语法。
 
-BM25 根据词频、词在语料中的区分度、片段长度等做相关性排序。SQLite FTS5 中 rank 越小越靠前；它不是回答正确率或置信度。可以阅读 [SQLite FTS5 文档](https://www.sqlite.org/fts5.html#the_bm25_function)。
+当前只累加查询词在片段中的出现次数，`rank=1/(1+总词频)`，越小越靠前；它没有 BM25 的逆文档频率或长度归一化，也不是回答正确率或置信度。
 
 ### 17.7 返回的证据如何定位
 
@@ -607,7 +607,7 @@ search 的 status=empty 表示词法未命中，不代表知识库一定没有�
 5. 阅读练习：为什么导入文档要使用事务，而 PR/CI 调用模型时不应开启长数据库事务？
 6. 小修改练习：把 OVERLAP 从 200 改为 100，在修改来源标签后重新导入较长的文档，观察片段边界。不要假定修改参数会自动重建旧索引；当前重复导入复用原记录，尚未实现重建任务。
 
-面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 FTS5/BM25 检索，将证据查询封装成 LangGraph4j 工具，支持带来源的检索增强问答；通过事务保证文档、片段和索引的一致性。向量检索、检索评估和强制答案引用校验仍是后续改进项。
+面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 MySQL 词项倒排检索，将证据查询封装成 LangGraph4j 工具，支持带来源的检索增强问答；通过事务保证文档、片段和索引的一致性。当前仅按词频排序，向量检索、检索评估和强制答案引用校验仍是后续改进项。
 
 ## 18. 知识库生效版本：避免把旧说明当成当前事实
 
@@ -642,7 +642,7 @@ KnowledgeDocument.active 用 @TableField(exist=false) 标注，因为普通文�
 ### 18.4 导入流程发生了什么变化
 
 ```text
-新文档：保存元数据 → 片段 → FTS 索引 → 设置当前指针 → 事务提交
+新文档：保存元数据 → 片段 → MySQL 词项索引 → 设置当前指针 → 事务提交
 重复文档：复用原记录 → 返回它此刻的 active 状态，不修改指针
 ```
 
@@ -665,13 +665,12 @@ SQL 的核心是：
 ```sql
 INSERT INTO knowledge_sources(source_ref,active_document_id)
 SELECT source_ref,id FROM knowledge_documents WHERE id = ?
-ON CONFLICT(source_ref)
-DO UPDATE SET active_document_id=excluded.active_document_id;
+ON DUPLICATE KEY UPDATE active_document_id=VALUES(active_document_id);
 ```
 
 来源由数据库根据目标文档 ID 读取，浏览器不传 source_ref。不存在的文档不会产生指针，接口返回 404；非法 UUID 返回 422。
 
-activateVersion 开启短事务，先执行这条写语句，再读取展示结果。两个请求并发切换时，SQLite 串行处理写入，最后成功提交的选择生效；当前没有 expected_current_id 或乐观锁冲突提示。接口成功代表该操作已提交，不保证之后不会被另一个请求改掉。
+activateVersion 开启短事务，先执行 UPSERT，再读取展示结果。MySQL 对新插入、更新、无变化的影响行数分别可能返回 1、2、0，Service 对已有且已激活的版本允许幂等返回。两个请求并发切换时由 MySQL 行锁串行化同一来源指针的写入；当前没有 expected_current_id 或乐观锁冲突提示。接口成功代表该操作已提交，不保证之后不会被另一个请求改掉。
 
 ### 18.6 检索真正在哪里过滤
 
@@ -684,13 +683,13 @@ JOIN knowledge_sources s
 
 这个关联发生在数据库查询中、LIMIT 之前。不能先取前 5 条再在 Java 中丢掉旧版，否则可能被旧版挤占名额，漏掉后面的当前资料。
 
-旧片段和旧 FTS 索引没有删除，历史仍可按 document_id 打开。BM25 语料统计仍包含历史词项，因此当前是过滤返回结果，还没有建立仅包含生效文档的独立评分语料。该实现也不能解决不同 source_ref 之间的事实冲突。
+旧片段和旧 MySQL 词项索引没有删除，历史仍可按 document_id 打开。检索查询在 `LIMIT` 前过滤当前版本，评分只按每个命中片段的查询词频计算；该实现不能解决不同 source_ref 之间的事实冲突。
 
 ### 18.7 升级和重启怎么处理
 
-MybatisConfig 增量创建 knowledge_sources，并为没有指针的来源选择 rowid 最大的文档（最后插入的一版）。它是升级默认值，不表示已经经过人工审核。
+MybatisConfig 只增量创建表，不在每次启动时修改版本指针。一次性迁移程序会复制旧库 `knowledge_sources` 的当前版本指针；新导入和手工切换由业务 Service 更新。
 
-回填使用 INSERT OR IGNORE，已有来源不会被覆盖。因此你手动切回 V1 后重启，不能又被初始化代码悄悄切到 V2。旧文档、已有聊天和审查报告均保留。
+因此你手动切回 V1 后重启，初始化建表不会悄悄切到 V2。旧文档、已有聊天和审查报告均保留。
 
 ### 18.8 页面行为与时间边界
 
@@ -948,7 +947,7 @@ POST /api/local-repo-health（Next.js 代理）
  → RepoHealthCollector.collect（4 次 GitHub REST 请求）
  → GitHubClient（目标固定为 api.github.com，Token 仅在服务端）
  → RepoHealthVO → repo_health_snapshots（MyBatis-Plus）
- → 页面展示/下载；GET 历史只读 SQLite，不请求 GitHub
+ → 页面展示/下载；GET 历史只读 MySQL，不请求 GitHub
 ```
 
 `RepoHealthCollector` 先校验仓库主页 URL，只把匹配的 owner/repo 拼入固定的 GitHub API 路径。先读仓库元数据，校验 `full_name` 并取得 `default_branch`；身份不匹配时直接失败，避免跨仓库拼接证据。随后分别读取开放 Issue、开放 PR、默认分支近期 Actions run。GitHub 的 Issues API 也会包含 PR，因此代码检查 `pull_request` 字段并排除它。页面展示的每项链接由已验证的仓库地址与数字 ID 构造，不直接信任远端任意 URL。
@@ -973,7 +972,7 @@ POST /api/local-repo-health（Next.js 代理）
 
 ### 24.1 本步解决什么问题
 
-Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库正文都不能直接取得外部写权限。`create_issue_comment_draft` 工具只写本地 SQLite 的 pending 草稿；真正发布由人打开 `/action-drafts`，核对目标和完整正文后输入独立密钥确认。后端的 confirm 从未注册成模型工具。
+Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库正文都不能直接取得外部写权限。`create_issue_comment_draft` 工具只写本地 MySQL 的 pending 草稿；真正发布由人打开 `/action-drafts`，核对目标和完整正文后输入独立密钥确认。后端的 confirm 从未注册成模型工具。
 
 `ToolRegistry.add(name, description, String... parameterNames)` 统一生成工具定义：零个参数用于 `get_utc_time`，一个参数用于 `get_github_issue`，两个参数用于草稿工具。它将每个名称放进 JSON Schema 的 `properties` 和 `required`，并设置 `additionalProperties=false`。工具定义只告诉模型**怎样调用**；真正的参数检查和业务动作仍由 `ToolRegistry.execute` 负责。之前为草稿工具单独手写 Schema，只是旧辅助方法限制为单参数，现已合并。
 
@@ -1011,7 +1010,7 @@ Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库�
 
 ### 25.1 为什么单独做记忆表
 
-现有 `search_knowledge` 检索手工导入文档，但没有强制按 GitHub 仓库隔离。将模型总结直接导入知识库，会使未经确认的结论参与检索，还可能把 A 仓库的经验带到 B 仓库。因此本步新建 `project_memories` 与独立 FTS5 索引，状态为 `pending → approved → revoked`。只有 approved 行进入索引，检索 SQL 再同时要求 `repo_url` 相同。
+现有 `search_knowledge` 检索手工导入文档，但没有强制按 GitHub 仓库隔离。将模型总结直接导入知识库，会使未经确认的结论参与检索，还可能把 A 仓库的经验带到 B 仓库。因此单独使用 `project_memories` 与 `project_memory_terms` MySQL 倒排表，状态为 `pending → approved → revoked`。只有 approved 行进入索引，检索 SQL 再同时要求 `repo_url` 相同。
 
 ### 25.2 调用链和事务
 
@@ -1019,13 +1018,13 @@ Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库�
 用户明确要求记住 → ChatGraph → ToolRegistry.propose_project_memory
   → ProjectMemoryServiceImpl.propose → 规范化 repo_url、脱敏、保存 pending
 人工打开 /project-memories → POST /approve + 审批密钥
-  → 条件 UPDATE pending→approved + 写 project_memory_fts（同一事务）
+  → 条件 UPDATE pending→approved + 写 project_memory_terms（同一事务）
 以后跨会话问同一仓库 → ChatGraph → ToolRegistry.search_project_memory
-  → ProjectMemoryServiceImpl.search → 仓库过滤 + FTS5 关键词检索
-人工撤销 → 条件 UPDATE approved→revoked + 删除 FTS 索引（同一事务）
+  → ProjectMemoryServiceImpl.search → 仓库过滤 + MySQL 关键词检索
+人工撤销 → 条件 UPDATE approved→revoked + 删除词项索引（同一事务）
 ```
 
-`ProjectMemoryMapper` 用参数绑定传入检索表达式和仓库 URL；检索词先经过 `KnowledgeText.terms` 分词和 `KnowledgeText.expression` 引号转义，不能由模型拼 SQL/MATCH 运算式。审批更新和索引写入处于同一数据库事务，任一步失败都回滚，避免“状态批准但搜不到”或“状态未批准却搜得到”。撤销也同时移出索引。`ACTION_APPROVAL_KEY` 与安全草稿共用本地人工门禁，后端必须至少配置 16 字符；批准/撤销没有注册为 Agent 工具。
+`ProjectMemoryMapper` 用参数绑定传入检索词列表和仓库 URL；检索词先经过 `KnowledgeText.terms` 分词，再通过 MyBatis `<foreach>` 逐个绑定，模型不能拼 SQL。审批更新和索引写入处于同一数据库事务，任一步失败都回滚，避免“状态批准但搜不到”或“状态未批准却搜得到”。撤销也同时移出索引。`ACTION_APPROVAL_KEY` 与安全草稿共用本地人工门禁，后端必须至少配置 16 字符；批准/撤销没有注册为 Agent 工具。
 
 检索结果带 `id`、`repo_url`、`source_ref` 与原文。Agent 应引用记忆 ID 和来源，并对当前 Issue、PR、CI 状态再次使用 GitHub 工具核验。来源由提议者填写，审批人要检查真假；批准仅表示允许作为辅助上下文，不保证它永远正确。
 
@@ -1035,7 +1034,7 @@ Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库�
 
 ### 25.4 小练习（不写测试）
 
-1. 在 `/project-memories` 给自己的仓库创建一条候选，来源填写你能核对的 Issue/PR 链接。先搜索关键词，观察没有命中；配置 `ACTION_APPROVAL_KEY` 后批准，再搜索观察出现；撤销后再搜索观察消失。上述操作只改本地 SQLite，不向 GitHub 写入。
+1. 在 `/project-memories` 给自己的仓库创建一条候选，来源填写你能核对的 Issue/PR 链接。先搜索关键词，观察没有命中；配置 `ACTION_APPROVAL_KEY` 后批准，再搜索观察出现；撤销后再搜索观察消失。上述操作只改本地 MySQL，不向 GitHub 写入。
 2. 沿 `ToolRegistry → IProjectMemoryService → ProjectMemoryServiceImpl → ProjectMemoryMapper` 画出审批和检索两条调用链，指出真正的仓库隔离发生在哪一层。
 3. 在 `ChatGraph` 的系统提示词中找到“记忆是历史笔记，实时事实需重新核验”。解释为什么批准过的记忆也不能直接证明当前 PR 可合并。
 
@@ -1053,7 +1052,7 @@ Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库�
 ChatServiceImpl.chat → ChatGraph.run
   → MemoryContextAssembler.assemble(本轮消息)
       → ProjectMemoryServiceImpl.search(规范化仓库, 去掉 URL 的问题, 3)
-      → 只取 approved + 同 repo_url 的 FTS5 命中
+      → 只取 approved + 同 repo_url 的 MySQL 词项命中
   → ChatGraph 将最多 3 条记忆放入固定的“不可信历史数据”上下文
   → 原 call_model / run_tool / finalAnswer 图节点照常执行
   → ExecutionVO 记录 memory_status、memory_repo_url、memory_ids
@@ -1141,7 +1140,7 @@ POST /api/weekly-reports
 - `WeeklyReportMapper` 的仓库过滤同时要求仓库名本身或以 `仓库/` 开头，避免 `repo` 混入 `repo2`；时间范围采用左闭右开，边界报告只属于一个 UTC 周。
 - 五种来源可能重复描述同一事件；工作流报告和它的子报告也可能一起出现。页面明确显示每条来源，当前没有跨报告消歧。
 - 模型输出是草稿；没有来源时不调用模型，状态为 `insufficient_evidence`，不能发布。数据库保存失败不重新调用模型，用户仍可下载当前 JSON。
-- 知识库来源 `weekly-report:{id}` 固定；发布需人工点击和后端密钥校验，但当前没有登录身份和编辑审阅工作流，也没有定时任务，不能把它称为“自动周报”。
+- 知识库来源 `weekly-report:{id}` 固定；发布需人工点击和后端密钥校验。这一阶段尚无登录身份、编辑审阅和定时任务；下一节补定时生成。
 
 ### 28.4 小练习（不写测试）
 
@@ -1150,3 +1149,60 @@ POST /api/weekly-reports
 3. 阅读 `WeeklyReportServiceImpl.create → analyze → publish`，口头解释为什么生成和发布是两个不同操作，以及为什么模型不允许自己填写新来源 ID。
 
 面试表达：我把分散的研发分析报告组成一个可追溯的周报草稿链路，通过仓库与 UTC 周限定证据范围、限制输入条数和长度、校验模型引用 ID，并把人工确认后的周报导入版本化 FTS 知识库。当前基于本地历史报告手动触发，定时同步、语义一致性校验和更完整的人工审阅仍需后续实现。
+
+## 29. 后台定时生成上一周的周报草稿
+
+### 29.1 调度如何衔接已有 Agent 分析
+
+根目录 `.env` 中的 `WEEKLY_REPORT_REPOS` 是仓库白名单；留空时调度不做事。`WEEKLY_REPORT_CRON` 默认 `0 0 9 * * MON`，Spring 在每周一 09:00 **Asia/Shanghai** 触发。`WeeklyScheduleService.previousCompleteWeek` 用 **UTC** 计算上一完整周的周一：例如周一北京时间 09:00 对应 UTC 01:00，此时上一 UTC 周已结束。
+
+```text
+Spring @Scheduled / 人工带密钥触发
+  → WeeklyScheduleService.runPreviousWeek
+  → 对每个配置仓库执行 INSERT IGNORE(repo_url,week_start)
+  → 抢占成功才调用 WeeklyReportServiceImpl.create
+      → 查询本地历史报告 → 调用模型总结 → 保存 weekly_reports 草稿
+  → weekly_report_schedule 写状态和 report_id
+
+用户在 /weekly-reports 核对草稿
+  → 独立的 publish 接口校验 ACTION_APPROVAL_KEY
+  → 导入本地知识库
+```
+
+`WeeklyScheduleService` 是调度器，**不新建 LangGraph 图**；分析逻辑仍在周报 Service，模型最多在有来源时调用一次。`weekly_report_schedule` 只存每个仓库、每个 UTC 周的任务状态，完整周报仍保存在 `weekly_reports`。
+
+### 29.2 为什么先抢占数据库任务
+
+定时器、管理员手动触发、连接同一 MySQL 库的多个进程可能同时碰到同一周。`repo_url + week_start` 是主键，`INSERT IGNORE` 只有一个请求拿到 1；只有赢家进入模型分析，其他请求读取原状态，不重复计费。状态有 `started`、`draft`、`insufficient_evidence`、`save_failed`、`failed`。调度结束只更新状态；**不会自动调用 publish**，所以历史模型输出不会未经审核进入知识库。
+
+模型调用或写库失败可能发生在不确定阶段，系统不自动重试。`report_id` 只在周报确实保存到 `weekly_reports` 后写入调度表：`failed` 与 `save_failed` 都保留空 ID，防止形成指向不存在报告的链接。若进程在抢占后崩溃，记录可能停在 `started`；这比自动重试可能重复收费更可解释，但也意味着需要人工排查。当前只处理“上一完整 UTC 周”，没有长时间停机后的跨周补偿；定时器要由后端进程持续运行，不能指望只打开网页就触发。
+
+### 29.3 怎么演示（不写测试）
+
+1. 在根目录 `.env` 中设置 `WEEKLY_REPORT_REPOS=https://github.com/你的用户名/你的仓库`，确认 `ACTION_APPROVAL_KEY` 至少 16 字符，重启后端。进入 `/weekly-reports` 查看已配置仓库、目标周一和最近调度状态。
+2. 如果**上一个完整 UTC 周**已有该仓库的已保存报告，输入密钥点击“立即处理上周”。这一步可能调用模型并收费。刷新后观察一条 `draft` 记录；再点同一按钮，状态不变，也不会重新生成一份草稿。
+3. 只有核对草稿内容后，再在周报详情点击“确认并写入知识库”。解释为什么定时器不能代替这个人工发布动作。
+
+面试表达：我用 Spring Scheduling 驱动上一完整 UTC 周的周报草稿生成，配置仓库白名单，MySQL 复合主键原子抢占防止重复模型调用，并记录成功、无证据和失败状态；定时生成与人工知识发布分离。当前没有跨周补偿、失败自动恢复和多用户审批体系，因此不宣称 exactly-once 或生产级调度平台。
+
+## 30. SQLite 到 MySQL：本次数据库迁移
+
+### 30.1 启动链路
+
+`.env` 的 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD` 被 `application.yml` 读取。Spring Boot 自动创建 MySQL JDBC 数据源；`MybatisConfig.initializeDatabase` 从 `schema-mysql.sql` 幂等建表；MyBatis Mapper 和 `@Transactional` Service 使用同一个数据源。聊天图、协作图调用 Service 的方式没有改变。SQLite JDBC 依赖仅供一次性迁移命令读取旧库，运行中的 API 不连接 SQLite。
+
+### 30.2 旧数据怎样搬迁
+
+`migrate-sqlite-to-mysql.ps1` 先备份旧文件，建目标库与表，再启动 `SqliteToMysqlMigrator`。迁移器要求目标表全空，否则拒绝执行，避免重复导入。它把每张普通表的记录复制到 MySQL，保留旧 `rowid` 到 `seq`，所以历史分页仍按原插入顺序排序。`knowledge_sources` 当前版本指针一起复制；旧 FTS5 虚拟表不直接复制，而是用片段正文和已批准记忆正文重新分词，在 MySQL 中构建 `knowledge_terms`、`project_memory_terms`。每张表核对行数后，所有复制操作统一提交；发生异常时回滚 MySQL 事务。旧 SQLite 文件始终保留。
+
+### 30.3 检索为什么不用 MySQL 的默认全文索引
+
+项目已有固定中文双字词和英文分词规则。MySQL 默认全文分词规则不等价于这套规则，因此这里用明确的倒排表保留原查询行为：`(term, chunk_id, frequency)` 或 `(term, memory_id, frequency)`。导入片段、批准/撤销记忆时，正文与词项在同一事务写入或删除。查询用参数绑定的词项列表，先在倒排表定位 ID，再连接原文及当前版本/仓库范围。排序只累加命中词的出现次数，**不叫 BM25，也不等于语义检索**。未来若接入 Embedding、向量库或混合检索，需要另行实现并评估。
+
+### 30.4 MySQL 与 SQLite 的一个实际差异
+
+`KnowledgeDocumentMapper.activateVersion` 使用 MySQL UPSERT。新建来源指针、更新已有指针、重复选择同一指针的影响行数可能分别是 1、2、0，所以 Service 不能再只用 `==1` 判断成功。对 0 要再确认目标文档是否存在且已处于激活状态，才能区分幂等操作与不存在的 ID。这个差异曾让导入接口返回 503，集成测试发现后已经修正。
+
+### 30.5 练习：只阅读和操作接口
+
+启动 MySQL 和后端后，在 Swagger 的 `/api/knowledge/search` 输入已有文档的英文关键词，观察 `engine=mysql_term_index`、`terms`、`hits` 与 `rank`；再打开 `KnowledgeChunkMapper.search`，沿 `knowledge_terms → knowledge_chunks → knowledge_documents → knowledge_sources` 逐步解释每次 JOIN 的作用。最后想一想：为什么迁移器在目标库已有数据时直接停止，而不是使用 `INSERT IGNORE` 跳过重复行？

@@ -29,7 +29,7 @@ class ActionDraftServiceTest {
                 new ActionDraftServiceImpl(
                         records,
                         github,
-                        new FlowConfig("", "", "", "fake-github-token", "unused"),
+                        new FlowConfig("", "", "", "fake-github-token"),
                         key);
         when(github.get(path))
                 .thenReturn(

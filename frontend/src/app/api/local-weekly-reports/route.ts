@@ -4,6 +4,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
+  if (query.get("action") === "schedule") return forwardJavaApi("/api/weekly-reports/schedule");
   const id = query.get("report_id");
   if (id !== null) {
     if (!uuid.test(id)) return Response.json({ detail: "周报编号无效。" }, { status: 400 });
@@ -16,6 +17,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const query = new URL(request.url).searchParams;
+  if (query.get("action") === "trigger") {
+    const key = request.headers.get("X-Action-Approval-Key") ?? "";
+    if (!key || key.length > 500) return Response.json({ detail: "请输入人工确认密钥。" }, { status: 400 });
+    return forwardJavaApi("/api/weekly-reports/schedule/trigger", { method: "POST", headers: { "X-Action-Approval-Key": key } });
+  }
   if (query.get("action") === "publish") {
     const id = query.get("report_id") ?? "";
     if (!uuid.test(id)) return Response.json({ detail: "周报编号无效。" }, { status: 400 });

@@ -1,7 +1,7 @@
 # MyFlow Java：研发协作 Agent
 
 从 `my_git_flow` 当前功能迁移的独立 Java 版本。后续后端与 Agent 开发都在本项目中进行。
-技术栈：Java 17、Spring Boot 3.5.7、LangGraph4j 1.9.10、MyBatis-Plus 3.5.14、Lombok、SQLite、Next.js。
+技术栈：Java 17、Spring Boot 3.5.7、LangGraph4j 1.9.10、MyBatis-Plus 3.5.14、Lombok、MySQL 8、Next.js。
 
 ## 启动
 
@@ -14,7 +14,7 @@ cd D:\Codex_code\myflowJava
 .\start-backend.ps1
 ```
 
-启动前停止原来占用 8001 的 Python 后端。不要同时启动两个 8001 服务。
+启动前确认本机 MySQL80 服务已启动、`myflow` 库存在，并停止占用 8001 的其他后端。已有 SQLite 数据可用下文的一次性迁移命令导入。
 如果设置了 `JAVA_HOME`，它需要指向 JDK 17 或更高版本；本机可以在当前终端执行：
 
 ```powershell
@@ -48,21 +48,32 @@ cd D:\Codex_code\myflowJava
 
 ## 配置
 
-根目录 `.env` 使用 `KEY=value` 格式，不加引号。支持 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、`GITHUB_TOKEN`、`SERVER_PORT`。
+根目录 `.env` 使用 `KEY=value` 格式，不加引号。支持 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、`GITHUB_TOKEN`、`SERVER_PORT`。默认连接 `127.0.0.1:3306/myflow`；密码只留在本地 `.env`，不要提交。
 模型名继续沿用你自己已验证可用的配置，不在代码中假定某个供应商型号。
 系统环境变量可覆盖文件配置，改后重启。密钥只用于服务端 HTTP 请求，不进入工具参数或执行日志。
 `AGENT_BACKEND_URL` 可在 `frontend/.env.local` 设置，只用于 Next.js 服务端代理，默认 `http://127.0.0.1:8001`。
+
+### SQLite 一次性迁移到 MySQL
+
+先停止 Java 后端，在 `.env` 填好 MySQL 连接信息并启动 MySQL80 服务。从项目根目录运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps1
+```
+
+脚本备份旧 SQLite 文件、创建 `myflow` 库和表、编译 Java 迁移程序；迁移程序要求目标表为空，复制普通记录和原始 `rowid` 顺序，并从正文重建知识与项目记忆的 MySQL 词项索引。所有数据在同一 MySQL 事务里提交，失败时回滚；旧 SQLite 文件及备份不删除。当前这台机器已经完成迁移，再运行会因目标表非空而拒绝，不需要重复执行。
+定时周报默认关闭。要启用，在根目录 `.env` 设置 `WEEKLY_REPORT_REPOS=https://github.com/owner/repo`（多个仓库用英文逗号分隔，最多 5 个），然后重启后端。默认每周一 09:00（Asia/Shanghai）为**上一完整 UTC 周**生成待审核草稿；`WEEKLY_REPORT_CRON` 可改六段 Spring cron。页面也可用 `ACTION_APPROVAL_KEY` 手动触发一次上周任务以演示；同仓库同周只抢占一次，不自动重试失败任务。
 
 ## 当前功能
 
 - 仓库健康快照：按仓库主页链接采集开放 Issue、开放 PR 与默认分支近期 Actions 运行；排除 Issues API 混入的 PR，保留分页与部分失败提示；报告可保存、回看、下载，聊天可用 `get_repo_health` 只读工具。
 - Issue 评论安全草稿：Agent 工具仅创建本地待确认草稿；发布接口要求独立人工密钥与 GitHub Token，数据库原子领取草稿后最多发出一次 GitHub 写请求。取消与历史回看不发布评论；网络结果不确定标记 `unknown`，不自动重试。
-- 项目长期记忆：Agent 可创建待审批候选；审批后才进入按 GitHub 仓库隔离的 SQLite FTS5 索引，撤销即移出检索。聊天通过 `search_project_memory` 主动召回，记忆来源与 ID 一起返回；历史经验不代替实时 GitHub 事实。
+- 项目长期记忆：Agent 可创建待审批候选；审批后才进入按 GitHub 仓库隔离的 MySQL 词项倒排索引，撤销即移出检索。聊天通过 `search_project_memory` 主动召回，记忆来源与 ID 一起返回；历史经验不代替实时 GitHub 事实。
 - 聊天上下文预加载：本轮问题含唯一 GitHub 仓库链接时，调用模型前最多检索 3 条已批准记忆，每条注入内容最多 600 字符；执行摘要记录检索状态、仓库范围和记忆 ID。多个仓库或缺少有效关键词时不猜测范围，数据库故障不阻断聊天。
 - 聊天消息字符预算：每次模型调用前把 messages JSON 控制在 32000 字符以内；超限先丢最旧的会话历史轮次，再将过长工具正文替换为带显式缺失警告的预览，仍超限就本地返回 422。执行摘要展示丢弃和截断数量。此值不是精确 Token 预算，不含工具定义和回复预留，模型供应商仍可能因真实上下文限制拒绝请求。
-- 研发周报草稿：按仓库和 UTC 周读取本地已保存的五类报告，最多选 30 条；模型生成进展、风险和下一步，每条必须引用真实来源 ID。周报保存、历史回看、JSON 下载和使用 `ACTION_APPROVAL_KEY` 人工确认后写入本地知识库已实现。当前由用户手动触发，不自动定时，也不代表 GitHub 一周的完整活动。
+- 研发周报草稿：按仓库和 UTC 周读取本地已保存的五类报告，最多选 30 条；模型生成进展、风险和下一步，每条必须引用真实来源 ID。支持手动生成和配置仓库后的后台定时生成、状态回看、JSON 下载。自动任务只生成待审核草稿；使用 `ACTION_APPROVAL_KEY` 人工确认后才写入本地知识库。它不代表 GitHub 一周的完整活动。
 - Issue × PR × CI 受控协作图：固定 Planner、可选 Issue 分诊节点、PR 分析节点、CI 分析节点、规则 Observer；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
-- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、SQLite FTS5/BM25 检索、中文双字词与英文分词、来源/行号/引用 ID；聊天通过 search_knowledge 使用证据。
+- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排检索、中文双字词与英文分词、来源/行号/引用 ID；聊天通过 search_knowledge 使用证据。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
 - 单个 GitHub Actions Job 的日志诊断：有界下载、基础脱敏、错误片段提取、带引用的根因假设与处理建议；报告落库、分页历史、按 Job 筛选和 JSON 下载。
 
@@ -73,7 +84,7 @@ cd D:\Codex_code\myflowJava
 - GitHub PR、CI 检查、文件差异与 head/base 前后版本核验。
 - 结构化 PR 报告、字段与代码引用校验、最多一次纠正。
 - 执行摘要与完整报告分别保存、列表分页、执行结束原因筛选、详情回看。
-- MyBatis-Plus 提供 Entity/Mapper/ServiceImpl；SQL 使用参数绑定，SQLite 数据源使用 WAL 与锁等待，初始化时建表。
+- MyBatis-Plus 提供 Entity/Mapper/ServiceImpl；SQL 使用参数绑定，Spring Boot 使用 MySQL JDBC 数据源，启动时幂等建表。
 - 存储失败保留回答/报告，显式返回 `execution_saved` / `report_saved` 和 warnings，不重复模型调用。
 
 ## DevFlow 目标范围
@@ -88,7 +99,7 @@ cd D:\Codex_code\myflowJava
 | CI 智能排障 | 单 Job 日志诊断已实现 | 多 Job 汇总、失败链路与代码关联 |
 | 多 Agent 协同决策 | 固定串行图已实现 | 动态 Planner、依赖调度、冲突检查、Synthesis 与确认点 |
 | 长对话与记忆 | 有限会话历史、人审召回、有界预加载和消息字符预算已实现 | 长对话摘要压缩、精确 Token 预算、向量检索与过期治理 |
-| 自动周报与沉淀 | 手动生成有来源的周报草稿、历史和人工确认后写入知识库已实现 | 定时触发、真实活动增量同步、编辑审阅与重复来源消歧 |
+| 自动周报与沉淀 | 手动/配置后定时生成有来源的草稿、调度记录与人工确认后写入知识库已实现 | 真实活动增量同步、跨周补偿、编辑审阅与重复来源消歧 |
 | 安全草稿机制 | Issue 评论草稿、人工确认与状态流转已实现 | 完整审计事件、更多写操作类型、账号级权限与人工核对流程 |
 
 还要补齐仓库隔离的混合检索、Workspace 代码证据、SSE 进度、MCP/Skill 扩展与 Agent 评测。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前准备期优先把可验证的端到端闭环和关键 Agent 可靠性做好，再逐项扩展。
@@ -174,7 +185,7 @@ cd backend
 测试使用模拟模型和 GitHub 响应，不需要真实密钥或额度。已提供 Java CI。
 开发者可使用标准 Maven 3.6.3+ 构建，不必依赖 PowerShell 脚本：`mvn -f backend/pom.xml verify`。
 
-当前验证：103 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转、记忆审批与仓库隔离、聊天预加载和故障降级均有模拟验证，消息字符预算覆盖历史删除、工具截断及本地超限拒绝，周报覆盖仓库边界、来源引用和知识库写入。GitHub/模型响应使用模拟数据，数据库与图执行使用真实实现。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库等代理。
+当前验证：107 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转、记忆审批与仓库隔离、聊天预加载和故障降级均有模拟验证，消息字符预算覆盖历史删除、工具截断及本地超限拒绝，周报覆盖仓库边界、来源引用、知识库写入、UTC 周边界、调度防重复与失败记录。GitHub/模型响应使用模拟数据，数据库与图执行使用真实实现。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库等代理。
 未调用真实模型和 GitHub 做付费/在线业务验收；第一次业务验收请从工作台时间工具开始。
 
 ## CI 日志诊断使用
@@ -197,7 +208,7 @@ cd backend
 `diagnosis_status`：analyzed 表示生成了带引用假设；insufficient_evidence 表示证据不足；not_failed 表示未观察到可诊断的已完成失败。
 模型最多调用两次（含一次纠正）。证据不可用不调用模型。引用校验不证明假设正确。
 聊天工具 `get_github_ci_job` 只收集证据，不在工具内部再调用模型。
-独立诊断接口正常返回的结果会尝试写入 SQLite `ci_diagnoses` 表，包括 analyzed、insufficient_evidence 和 not_failed。`report_saved` 表示本次保存是否成功；失败时仍保留报告，并提供 warnings 和 JSON 下载。校验失败、模型超时等导致请求报错时，当前不保存失败请求记录。
+独立诊断接口正常返回的结果会尝试写入 MySQL `ci_diagnoses` 表，包括 analyzed、insufficient_evidence 和 not_failed。`report_saved` 表示本次保存是否成功；失败时仍保留报告，并提供 warnings 和 JSON 下载。校验失败、模型超时等导致请求报错时，当前不保存失败请求记录。
 
 页面自动读取分页历史，支持按 Job 链接筛选和查看详情；这些 GET 操作不调用模型或 GitHub。`model_calls` 是报告生成时的历史调用次数。同一 Job 每次重新诊断都有独立 `diagnosis_id`，不会覆盖原报告；当前 POST 尚未实现幂等去重，不自动重试。
 
@@ -228,7 +239,7 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 
 ## 项目知识库使用
 
-页面：http://localhost:3000/knowledge 。重启后端自动创建文档表、片段表和 FTS5 索引，不需要额外服务。
+页面：http://localhost:3000/knowledge 。重启后端自动创建 MySQL 文档表、片段表和词项索引表。
 选择 `docs/knowledge-demo.md`（UTF-8）导入，或粘贴 title、source_ref、content。正文上限 60000 字符，基础脱敏、统一换行后每 1200 个 Java 字符分段，相邻片段约重叠 200 字符。
 
 相同标题、来源标签和正文会复用原文档，修改正文会生成新版本。每个 source_ref 只指向一个当前文档；新文档导入成功后设为当前，重复导入已有记录不切换版本。旧版本仍可查看，在页面点击“设为当前”可切回，默认搜索和聊天工具只返回当前版本。
@@ -239,7 +250,7 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 
 检索“启动后端”“report_saved”等关键词，查看原文、行号、SHA-256 和引用 ID。页面检索不调用模型；在聊天工作台要求“先调用 search_knowledge 检索 report_saved，再依据文档回答并注明引用 ID 和行号”，才能体验检索增强回答。
 
-当前是 SQLite FTS5/BM25 词法检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合。rank 越小越靠前，不是置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。检索只索引正文；历史索引保留，BM25 统计仍覆盖历史语料，但返回结果只包含当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18 节。[SQLite FTS5 说明](https://www.sqlite.org/fts5.html)。
+当前是 MySQL 词项倒排检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合；按命中词频总和排序，`rank=1/(1+总词频)`，越小越靠前。它不是 BM25 或置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。只索引正文；历史版本词项保留，但查询只返回当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18 节。
 
 ## Issue × PR × CI 协作图使用
 
@@ -261,11 +272,11 @@ status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交
 
 ## 其他边界
 
-- 新 Java 数据库与旧 Python 数据库分开，默认在 `backend/data/myflow.sqlite3`（从启动脚本运行时）。旧记录仍留在原项目，不自动导入。
+- Java 服务现在只连接本机 MySQL `myflow` 库。旧 Java SQLite 文件保留在 `backend/data/myflow.sqlite3`，本机已另存迁移前备份 `backend/data/myflow-pre-mysql-20261203.sqlite3`；旧 Python 工程的数据仍独立，不自动导入。
 - 不迁移旧进程内存会话。重启 Java 后会话也会丢失；已保存记录不丢。
 - 报告保存的是分析结果与版本标识，不是完整仓库快照或模型内部推理。
 - 版本检查是前后观察，不是原子快照；CI 成功不等于可合并；引用存在不证明模型判断正确。
 - 当前为本机单用户开发服务，未实现登录、用户隔离、持久化会话、写 GitHub 操作。
-- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、向量/混合检索与检索评估、自主 Planner/Observer 与动态并行协作、长对话摘要、定时周报生成及完整账号权限等。
+- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、向量/混合检索与检索评估、自主 Planner/Observer 与动态并行协作、长对话摘要、周报全量活动同步及完整账号权限等。
 
 本项目是独立学习实现；前端来自原项目，保留根目录 LICENSE 中原作者声明。简历应围绕你实际实现并能解释的能力，不宣称已有未落地的功能。

@@ -2,6 +2,7 @@ package com.myflow.controller;
 
 import com.myflow.dto.*;
 import com.myflow.service.IWeeklyReportService;
+import com.myflow.service.impl.WeeklyScheduleService;
 import com.myflow.vo.*;
 
 import jakarta.validation.Valid;
@@ -17,6 +18,18 @@ import java.util.UUID;
 @RequestMapping("/api/weekly-reports")
 public class WeeklyReportController {
     private final IWeeklyReportService reports;
+    private final WeeklyScheduleService schedule;
+
+    @GetMapping("/schedule")
+    public Result<WeeklyScheduleVO> schedule() {
+        return Result.ok(schedule.status());
+    }
+
+    @PostMapping("/schedule/trigger")
+    public Result<WeeklyScheduleVO> triggerSchedule(
+            @RequestHeader(value = "X-Action-Approval-Key", required = false) String key) {
+        return Result.ok(schedule.trigger(key));
+    }
 
     @PostMapping
     public Result<WeeklyReportVO> create(@Valid @RequestBody WeeklyReportRequestDTO request) {
