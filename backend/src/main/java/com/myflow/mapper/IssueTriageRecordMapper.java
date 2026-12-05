@@ -15,7 +15,7 @@ public interface IssueTriageRecordMapper extends BaseMapper<IssueTriageRecord> {
             SELECT id, source_url, triage_status, issue_updated_at, created_at, payload
             FROM issue_triages
             <if test="sourceUrl != null">WHERE source_url = #{sourceUrl}</if>
-            ORDER BY rowid DESC LIMIT #{limit} OFFSET #{offset}
+            ORDER BY seq DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<IssueTriageRecord> selectHistory(

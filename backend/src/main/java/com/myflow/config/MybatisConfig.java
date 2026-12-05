@@ -1,110 +1,65 @@
 package com.myflow.config;
 
 import org.mybatis.spring.annotation.MapperScan;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.sqlite.SQLiteConfig;
-import org.sqlite.SQLiteDataSource;
-
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.sql.Connection;
-import java.sql.Statement;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 
-/** 保留原数据库文件与表结构，只替换访问方式，不删除或重建已有数据。 */
+/** 应用数据源由 Spring Boot 的 MySQL 配置创建；这里只初始化可重复执行的表结构。 */
 @Configuration
 @MapperScan("com.myflow.mapper")
 public class MybatisConfig {
     @Bean
-    public DataSource dataSource(FlowConfig config) throws Exception {
-        Path path = Path.of(config.database).toAbsolutePath().normalize();
-        Files.createDirectories(path.getParent());
+    public InitializingBean initializeDatabase(DataSource dataSource) {
+        return () -> {
+            new ResourceDatabasePopulator(new ClassPathResource("schema-mysql.sql"))
+                    .execute(dataSource);
+            upgradeKnowledgeScope(dataSource);
+        };
+    }
 
-        SQLiteConfig settings = new SQLiteConfig();
-        settings.setBusyTimeout(5000);
-        settings.setJournalMode(SQLiteConfig.JournalMode.WAL);
-        SQLiteDataSource dataSource = new SQLiteDataSource(settings);
-        dataSource.setUrl("jdbc:sqlite:" + path);
-
+    private void upgradeKnowledgeScope(DataSource dataSource) throws SQLException {
+        // 旧 MySQL 库已有真实资料：增量加列，默认空字符串表示“未归属仓库”。
+        // DDL 不能依靠普通业务事务回滚，因此每一步先查元数据，重启可继续完成升级。
         try (Connection connection = dataSource.getConnection();
                 Statement statement = connection.createStatement()) {
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS executions (
-    id TEXT PRIMARY KEY, source_url TEXT, finish_reason TEXT, payload TEXT NOT NULL
-)
-""");
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS reviews (
-    id TEXT PRIMARY KEY, source_url TEXT, finish_reason TEXT, payload TEXT NOT NULL
-)
-""");
-            // 增量建表：原来的聊天执行记录、PR 报告不受影响。
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS ci_diagnoses (
-    id TEXT PRIMARY KEY, source_url TEXT NOT NULL, head_sha TEXT,
-    diagnosis_status TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
-)
-""");
-            statement.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_ci_diagnoses_source ON"
-                            + " ci_diagnoses(source_url)");
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS issue_triages (
-    id TEXT PRIMARY KEY, source_url TEXT NOT NULL, triage_status TEXT NOT NULL,
-    issue_updated_at TEXT, created_at TEXT NOT NULL, payload TEXT NOT NULL
-)
-""");
-            statement.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_issue_triages_source ON"
-                            + " issue_triages(source_url)");
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS knowledge_documents (
-    id TEXT PRIMARY KEY,title TEXT NOT NULL,source_ref TEXT NOT NULL,content_hash TEXT NOT NULL,
-    content TEXT NOT NULL,created_at TEXT NOT NULL,chunk_count INTEGER NOT NULL
-)
-""");
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS knowledge_chunks (
-    id TEXT PRIMARY KEY,document_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,
-    start_line INTEGER NOT NULL,end_line INTEGER NOT NULL,content TEXT NOT NULL,
-    UNIQUE(document_id,chunk_index)
-)
-""");
-            // FTS5 保存的是本地分词后的索引；原文和来源在普通表中，检索时关联读取。
-            statement.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(chunk_id"
-                            + " UNINDEXED,search_terms,tokenize='unicode61')");
-            // 一个来源只保存一个当前文档指针，不删除旧文档、片段或索引。
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS knowledge_sources (
-    source_ref TEXT PRIMARY KEY,active_document_id TEXT NOT NULL
-)
-""");
-            // 兼容升级前的数据：首次为每个来源选择最后插入的一版。
-            // OR IGNORE 很重要：重启不能覆盖用户后来手工选择的历史版本。
-            statement.execute(
-                    """
-INSERT OR IGNORE INTO knowledge_sources(source_ref,active_document_id)
-SELECT d.source_ref,d.id FROM knowledge_documents d
-WHERE d.rowid=(SELECT MAX(v.rowid) FROM knowledge_documents v WHERE v.source_ref=d.source_ref)
-""");
-            statement.execute(
-                    """
-CREATE TABLE IF NOT EXISTS workflow_runs (
-    id TEXT PRIMARY KEY,source_url TEXT NOT NULL,status TEXT NOT NULL,
-    created_at TEXT NOT NULL,payload TEXT NOT NULL
-)
-""");
+            if (!hasColumn(connection, "knowledge_documents", "repo_url"))
+                statement.execute("ALTER TABLE knowledge_documents ADD COLUMN repo_url VARCHAR(300) NOT NULL DEFAULT ''");
+            if (!hasColumn(connection, "knowledge_sources", "repo_url"))
+                statement.execute("ALTER TABLE knowledge_sources ADD COLUMN repo_url VARCHAR(300) NOT NULL DEFAULT ''");
+            if (!hasIndex(connection, "knowledge_documents", "idx_knowledge_repo_source"))
+                statement.execute("CREATE INDEX idx_knowledge_repo_source ON knowledge_documents(repo_url,source_ref)");
+            if (!hasCompositeSourceKey(connection))
+                statement.execute("ALTER TABLE knowledge_sources DROP PRIMARY KEY, ADD PRIMARY KEY(repo_url,source_ref)");
         }
-        return dataSource;
+    }
+
+    private boolean hasColumn(Connection connection, String table, String column) throws SQLException {
+        try (ResultSet columns = connection.getMetaData().getColumns(connection.getCatalog(), null, table, column)) {
+            return columns.next();
+        }
+    }
+
+    private boolean hasIndex(Connection connection, String table, String index) throws SQLException {
+        try (ResultSet indexes = connection.getMetaData().getIndexInfo(connection.getCatalog(), null, table, false, false)) {
+            while (indexes.next()) if (index.equalsIgnoreCase(indexes.getString("INDEX_NAME"))) return true;
+            return false;
+        }
+    }
+
+    private boolean hasCompositeSourceKey(Connection connection) throws SQLException {
+        int columns = 0;
+        try (ResultSet keys = connection.getMetaData().getPrimaryKeys(connection.getCatalog(), null, "knowledge_sources")) {
+            while (keys.next()) columns++;
+        }
+        return columns == 2;
     }
 }

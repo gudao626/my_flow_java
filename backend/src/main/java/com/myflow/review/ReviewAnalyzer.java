@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.myflow.common.Jsons;
 import com.myflow.dto.ModelReviewDTO;
 import com.myflow.exception.BusinessException;
+import com.myflow.exception.BusinessException.Kind;
 import com.myflow.llm.ChatModel;
 import com.myflow.llm.OpenAiCompatibleModel;
 import com.myflow.vo.ReviewReportVO;
@@ -105,6 +106,8 @@ filename and a meaningful contiguous substring copied verbatim from the supplied
 Do not change whitespace or diff prefixes; no ellipses or markdown fences.
 Report actionable concerns. Empty findings means none identified within supplied evidence,
 not safe code. Do not claim tests ran or the PR can merge.
+code_context contains optional bounded head-commit source lines for understanding only.
+Each finding's evidence MUST still be an exact substring of the supplied PR patch.
 """
                                         + SCHEMA));
         messages.add(Jsons.obj().put("role", "user").put("content", context.toString()));
@@ -117,7 +120,10 @@ not safe code. Do not claim tests ran or the PR can merge.
                 return new Analysis(review, attempt + 1);
             } catch (BusinessException exception) {
                 if (attempt == 1) {
-                    throw new BusinessException(502, "一次纠正后报告仍未通过校验：" + exception.getMessage());
+                    throw new BusinessException(
+                            502,
+                            Kind.MODEL_OUTPUT_INVALID,
+                            "一次纠正后报告仍未通过校验：" + exception.getMessage());
                 }
                 // 只纠正一次，继续使用同一份证据，避免跨版本重新组合信息。
                 messages.add(
@@ -136,6 +142,6 @@ not safe code. Do not claim tests ran or the PR can merge.
                                                 + " findings; never claim safe code."));
             }
         }
-        throw new BusinessException(502, "无法生成审查报告。");
+        throw new BusinessException(502, Kind.MODEL_OUTPUT_INVALID, "无法生成审查报告。");
     }
 }

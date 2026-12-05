@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import com.myflow.common.*;
+import com.myflow.github.GitHubClient;
 import com.myflow.github.GitHubTools;
 import com.myflow.llm.ChatModel;
 
@@ -22,7 +23,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.*;
 
-/** 真正运行 Spring MVC + LangGraph4j + SQLite，只有模型/GitHub 被替换。 */
+/** 真正运行 Spring MVC + LangGraph4j + MySQL，只有模型/GitHub 被替换。 */
 @SpringBootTest
 @AutoConfigureMockMvc
 class FlowApiTest {
@@ -30,18 +31,27 @@ class FlowApiTest {
     @MockBean ChatModel model;
     @MockBean GitHubTools github;
     @MockBean com.myflow.github.CiEvidenceCollector ciEvidenceCollector;
+    @MockBean com.myflow.github.CiJobDiscovery ciJobDiscovery;
     @MockBean com.myflow.github.IssueEvidenceCollector issueEvidenceCollector;
+    @MockBean GitHubClient githubClient;
     @Autowired com.myflow.service.IKnowledgeService knowledgeService;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        String path = "target/test-data/" + UUID.randomUUID() + ".sqlite3";
-        registry.add("myflow.database", () -> path);
+        MysqlTestDatabase.register(registry);
+        // 与开发机 .env 解耦：本用例明确验证“未配置审批密钥”的返回语义。
+        registry.add("myflow.action-approval-key", () -> "");
     }
 
     @BeforeEach
     void resetMocks() {
-        reset(model, github, ciEvidenceCollector, issueEvidenceCollector);
+        reset(
+                model,
+                github,
+                ciEvidenceCollector,
+                ciJobDiscovery,
+                issueEvidenceCollector,
+                githubClient);
     }
 
     static ObjectNode text(String value) {
@@ -64,6 +74,58 @@ class FlowApiTest {
                         .getResponse()
                         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         return Jsons.parse(response).path("data");
+    }
+
+    @Test
+    void repoHealthSnapshotIsPersistedAndHistoryDoesNotReadGithubAgain() throws Exception {
+        String base = "/repos/o/r";
+        when(githubClient.get(base))
+                .thenReturn(
+                        new GitHubClient.Result(
+                                Jsons.obj().put("full_name", "o/r").put("default_branch", "main"),
+                                false));
+        when(githubClient.get(base + "/issues?state=open&per_page=20"))
+                .thenReturn(new GitHubClient.Result(Jsons.arr(), false));
+        when(githubClient.get(base + "/pulls?state=open&per_page=20"))
+                .thenReturn(new GitHubClient.Result(Jsons.arr(), false));
+        var runs = Jsons.obj().put("total_count", 0);
+        runs.set("workflow_runs", Jsons.arr());
+        when(githubClient.get(base + "/actions/runs?branch=main&per_page=10"))
+                .thenReturn(new GitHubClient.Result(runs, false));
+
+        JsonNode report = postJson("/api/repo-health", "{\"repo_url\":\"https://github.com/o/r\"}");
+        Assertions.assertTrue(report.path("report_saved").asBoolean());
+        String id = report.path("snapshot_id").asText();
+        mvc.perform(get("/api/repo-health/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.repo_url").value("https://github.com/o/r"));
+        mvc.perform(get("/api/repo-health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].snapshot_id").value(id));
+        verify(githubClient, times(4)).get(anyString());
+    }
+
+    @Test
+    void issueCommentDraftIsStoredWithoutGithubWriteAndCanBeCancelled() throws Exception {
+        when(githubClient.get("/repos/o/r/issues/4"))
+                .thenReturn(
+                        new GitHubClient.Result(
+                                Jsons.obj().put("number", 4).put("state", "open"), false));
+        JsonNode created =
+                postJson(
+                        "/api/action-drafts",
+                        "{\"issue_url\":\"https://github.com/o/r/issues/4\",\"body\":\"请补充复现步骤。\"}");
+        String id = created.path("id").asText();
+        Assertions.assertEquals("pending", created.path("status").asText());
+        mvc.perform(get("/api/action-drafts/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.body").value("请补充复现步骤。"));
+        mvc.perform(post("/api/action-drafts/" + id + "/confirm"))
+                .andExpect(status().isServiceUnavailable());
+        mvc.perform(post("/api/action-drafts/" + id + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("cancelled"));
+        verify(githubClient, never()).postIssueComment(any(), anyString());
     }
 
     @Test
@@ -95,6 +157,35 @@ class FlowApiTest {
                 answer.path("execution").path("tools").get(0).path("tool_name").asText());
         verify(model, times(2)).complete(any(), any(), anyBoolean());
         verifyNoInteractions(github, ciEvidenceCollector, issueEvidenceCollector);
+    }
+
+    @Test
+    void chatKnowledgeToolUsesRepositoryFromUserMessage() throws Exception {
+        String term = "agentrepo" + UUID.randomUUID().toString().replace("-", "");
+        String alpha = "https://github.com/demo/alpha", beta = "https://github.com/demo/beta";
+        for (String repo : List.of(alpha, beta)) {
+            postJson("/api/knowledge/documents", Jsons.obj()
+                    .put("title", "仓库范围 " + repo)
+                    .put("repo_url", repo)
+                    .put("source_ref", "docs/shared.md")
+                    .put("content", term + " " + repo).toString());
+        }
+        ObjectNode response = tool("scoped-knowledge-1");
+        ((ObjectNode) response.path("tool_calls").get(0).path("function"))
+                .put("name", "search_knowledge")
+                .put("arguments", Jsons.obj().put("query", term).toString());
+        when(model.complete(any(), any(), anyBoolean())).thenReturn(response).thenAnswer(invocation -> {
+            ArrayNode messages = invocation.getArgument(0);
+            String content = "";
+            for (JsonNode item : messages)
+                if ("tool".equals(item.path("role").asText())) content = item.path("content").asText();
+            JsonNode retrieved = Jsons.parse(content);
+            Assertions.assertEquals(alpha, retrieved.path("repo_url").asText());
+            Assertions.assertEquals(1, retrieved.path("hits").size());
+            Assertions.assertEquals(alpha, retrieved.path("hits").get(0).path("repo_url").asText());
+            return text("已按仓库检索。");
+        });
+        postJson("/api/chat", Jsons.obj().put("message", "请查询 " + alpha + " 的 " + term).toString());
     }
 
     @Test
@@ -190,6 +281,24 @@ class FlowApiTest {
         mvc.perform(get("/api/workflows?limit=51")).andExpect(status().isUnprocessableEntity());
         mvc.perform(get("/api/workflows/" + UUID.randomUUID())).andExpect(status().isNotFound());
         verifyNoInteractions(model, github, ciEvidenceCollector);
+    }
+
+    @Test
+    void jobDiscoveryEndpointReturnsCandidatesWithoutRunningGraphOrModel() throws Exception {
+        var candidates = new com.myflow.vo.CiJobDiscoveryVO();
+        candidates.setPrUrl("https://github.com/o/r/pull/1");
+        candidates.setHeadSha("a".repeat(40));
+        candidates.setStatus("available");
+        var job = new com.myflow.vo.CiJobDiscoveryVO.Job();
+        job.setJobUrl("https://github.com/o/r/actions/runs/123/job/456");
+        candidates.getJobs().add(job);
+        when(ciJobDiscovery.discover(candidates.getPrUrl())).thenReturn(candidates);
+        mvc.perform(get("/api/workflows/ci-jobs").param("pr_url", candidates.getPrUrl()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.head_sha").value("a".repeat(40)))
+                .andExpect(jsonPath("$.data.jobs[0].job_url").value(job.getJobUrl()));
+        verify(ciJobDiscovery).discover(candidates.getPrUrl());
+        verifyNoInteractions(model, github, ciEvidenceCollector, issueEvidenceCollector);
     }
 
     @Test

@@ -34,8 +34,7 @@ class StorageTest {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        String path = "target/test-data/refactor-" + UUID.randomUUID() + ".sqlite3";
-        registry.add("myflow.database", () -> path);
+        MysqlTestDatabase.register(registry);
     }
 
     @Test

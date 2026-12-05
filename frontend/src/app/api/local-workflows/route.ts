@@ -1,6 +1,12 @@
 import { forwardJavaApi } from "@/server/java-backend";
 export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
+  if (query.get("action") === "ci-jobs") {
+    const prUrl = query.get("pr_url")?.trim() ?? "";
+    if (!prUrl || prUrl.length > 1000)
+      return Response.json({ detail: "请先填写 GitHub PR 链接。" }, { status: 400 });
+    return forwardJavaApi(`/api/workflows/ci-jobs?pr_url=${encodeURIComponent(prUrl)}`);
+  }
   const id = query.get("run_id");
   if (id !== null) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))

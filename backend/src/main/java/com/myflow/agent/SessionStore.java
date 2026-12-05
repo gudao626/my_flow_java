@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** 与原版一致：会话仅在内存中，重启丢失；运行历史另存 SQLite。 */
+/** 会话仅在内存中，重启丢失；运行历史另存 MySQL。 */
 @Component
 public class SessionStore {
     public static class Session {

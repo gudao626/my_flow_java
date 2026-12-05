@@ -9,7 +9,7 @@ import java.util.List;
 
 public interface WorkflowRecordMapper extends BaseMapper<WorkflowRecord> {
     @Select(
-            "SELECT id,source_url,status,created_at,payload FROM workflow_runs ORDER BY rowid DESC"
+            "SELECT id,source_url,status,created_at,payload FROM workflow_runs ORDER BY seq DESC"
                 + " LIMIT #{limit} OFFSET #{offset}")
     List<WorkflowRecord> selectHistory(@Param("limit") int limit, @Param("offset") int offset);
 }

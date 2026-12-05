@@ -1,4 +1,4 @@
-# 按黑马点评分层方式读懂 MyFlow Java
+# 读懂 MyFlow Java
 
 现在先读一条完整业务链，不要从所有工具函数逐行开始背。建议按本文顺序，每读一节就在 VS Code 中定位对应类。
 
@@ -25,7 +25,7 @@ com.myflow
 
 和黑马点评相似的部分是 Controller → Service 接口 → ServiceImpl → Mapper → 数据库。
 本项目还多出 Agent/LLM/GitHub 协议层。Agent 图仍使用 JsonNode 表示模型消息，但聊天和报告接口已经返回明确的 VO。
-数据库仍是 SQLite，模型 HTTP 客户端和 LangGraph4j 仍保留，没有为了代码风格引入 Redis 或换成 MySQL。
+当前数据库已迁到 MySQL；模型 HTTP 客户端和 LangGraph4j 仍保留。旧 SQLite 文件只供一次性迁移与回退核对。
 
 ## 2. 五类对象的区别
 
@@ -77,7 +77,7 @@ ChatController.chat
       → IExecutionService.saveExecution
           → ExecutionServiceImpl
           → ExecutionRecordMapper.insert
-          → SQLite
+          → MySQL
   → Result.ok(ChatResponseVO)
 ```
 
@@ -193,7 +193,7 @@ Wrappers.<ExecutionRecord>lambdaQuery()
 第一个参数控制是否加入筛选条件；没有 finishReason 就不追加等值条件。
 方法引用 getFinishReason 对应实体属性，比拼接用户输入作为字段名安全。
 
-Mapper 的 @Select 只补充 LIMIT/OFFSET 与 rowid 排序，`#{limit}` 是绑定参数，不是文本替换。
+Mapper 的 @Select 只补充 LIMIT/OFFSET 与 `seq` 排序，`#{limit}` 是绑定参数，不是文本替换；`seq` 保存了旧库的插入顺序。
 `@Transactional(readOnly=true)` 让总数与当前页来自同一读事务。跨页请求之间有新写入，offset 仍可能移动。
 
 ## 9. PR 审查的路线
@@ -322,7 +322,7 @@ POST /api/ci/diagnoses
           → CiDiagnosisRecord：组装数据库行
           → save(record)：MyBatis-Plus 通用新增
           → CiDiagnosisRecordMapper.insert
-          → SQLite 的 ci_diagnoses 表
+          → MySQL 的 ci_diagnoses 表
   → Result<CiDiagnosisVO>
 ```
 
@@ -345,7 +345,7 @@ POST /api/ci/diagnoses
 
 列负责检索，payload 保留报告结构。当前不存原始完整日志或临时下载地址，也没有向量检索能力。未来需要针对单条假设做复杂统计时，可以再拆分结构。
 
-`MybatisConfig` 用 CREATE TABLE IF NOT EXISTS 增量建表，已有 executions、reviews 继续保留。数据库位置由 `.env` 配置和启动目录决定；使用根目录启动脚本时默认是 backend/data/myflow.sqlite3。
+`MybatisConfig` 在 MySQL 上执行 `schema-mysql.sql` 的 `CREATE TABLE IF NOT EXISTS`，已有 executions、reviews 等记录继续保留。连接参数从根目录 `.env` 读取，默认连接本机 `myflow` 库；旧 SQLite 文件仅供迁移。
 
 ### 15.4 保存成功和分析成功是两个状态
 
@@ -536,12 +536,12 @@ GET 列表和详情只读取数据库，不访问 GitHub 或模型。列表分�
 POST /api/knowledge/documents
   → KnowledgeController → KnowledgeServiceImpl.importDocument
   → 脱敏并统一换行 → 版本哈希、稳定 ID → KnowledgeText.split
-  → knowledge_documents + knowledge_chunks + knowledge_fts，在同一事务中提交
+  → knowledge_documents + knowledge_chunks + knowledge_terms，在同一事务中提交
 
 页面检索（固定流程，不调用模型）
 GET /api/knowledge/search?q=启动后端
   → KnowledgeText.terms → 生成安全 MATCH 表达式
-  → KnowledgeChunkMapper.search → FTS5 + BM25 → 带来源的片段
+  → KnowledgeChunkMapper.search → MySQL 词项倒排表 + BM25 排序 → 带来源的片段
 
 聊天问答（进入现有 Graph）
 POST /api/chat
@@ -558,7 +558,7 @@ POST /api/chat
 
 正文最多 60000 个 Java 字符。程序基础脱敏并将 CRLF/CR 转成 LF，再计算 SHA-256。这个 content_hash 标识导入的脱敏文本版本，不是 Git commit SHA，也不证明来源标签真实。
 
-相同标题、来源标签和脱敏正文得到相同文档 ID；INSERT OR IGNORE 避免重复建立片段和索引。正文变化得到新文档记录，旧版本继续保留。第 18 节增加版本指针后，同一来源只检索当前版，历史版仍能查看和切回。
+相同标题、来源标签和脱敏正文得到相同文档 ID；`INSERT IGNORE` 避免重复建立片段和索引。正文变化得到新文档记录，旧版本继续保留。第 18 节增加版本指针后，同一来源只检索当前版，历史版仍能查看和切回。
 
 ### 17.4 为什么分段并保留重叠
 
@@ -574,9 +574,9 @@ CHUNK_SIZE=1200、OVERLAP=200，单位是 Java UTF-16 字符；边界会避开�
 |---|---|---|
 | knowledge_documents | 标题、来源、版本哈希、完整脱敏正文、片段数 | 文档详情与版本定位 |
 | knowledge_chunks | 分段原文和行号 | 命中后返回可核对证据 |
-| knowledge_fts | 片段 ID、预处理后的检索词 | 全文倒排索引和 BM25 排序 |
+| knowledge_terms | 词项、片段 ID、出现次数 | MySQL 倒排索引与 BM25 计算输入 |
 
-前两张是普通表，第三张是 SQLite FTS5 虚拟表。并不是用 SQL LIKE 扫描所有文档。KnowledgeDocument.Chunk 是放在同一文件里的静态子实体，对应另一张表，两个 Mapper 分别负责文档和片段/索引。
+三张都是 MySQL 普通表。`knowledge_terms` 的 `(term, chunk_id)` 是主键；查询先按词命中片段，再连接文档和当前版本指针，并不是用 SQL LIKE 扫描所有文档。KnowledgeDocument.Chunk 是静态子实体，两个 Mapper 分别负责文档和片段/索引。
 
 importDocument 上的 @Transactional 保证全部提交或全部回滚。索引写入一半失败时，不能留下只有元数据但搜不到正文的半成品。这里可以用事务，因为全部是本地数据库操作，没有等待外部模型或 GitHub。
 
@@ -586,9 +586,9 @@ importDocument 上的 @Transactional 保证全部提交或全部回滚。索引�
 
 这能支持简单的中文关键词检索，但不是专业中文分词器。单字、同义词或改写问题可能不能命中；提问时用简短、贴近正文的关键词。标题是元数据，当前全文索引只覆盖正文片段。
 
-SQL 使用 #{expression} 参数绑定，同时每个 FTS 查询词加引号，用户写的运算符不会直接成为 MATCH 表达式语法。
+SQL 的 `IN` 列表由 MyBatis `<foreach>` 生成，每个词使用 `#{term}` 参数绑定；用户输入不会直接拼成 SQL 语法。
 
-BM25 根据词频、词在语料中的区分度、片段长度等做相关性排序。SQLite FTS5 中 rank 越小越靠前；它不是回答正确率或置信度。可以阅读 [SQLite FTS5 文档](https://www.sqlite.org/fts5.html#the_bm25_function)。
+当前在一次 MySQL 查询中计算 BM25：只把生效文档的片段纳入语料，计算语料片段数 N、每个片段的词数 dl、平均长度 avgdl 和查询词的文档频率 df；结合索引中的词频 tf 得到分数。接口返回 `rank=-BM25`，越小越靠前；它不是回答正确率或置信度。查询时现算这些统计量，适合当前小规模本地知识库，语料显著变大后需要评估延迟并考虑维护统计表。
 
 ### 17.7 返回的证据如何定位
 
@@ -607,9 +607,11 @@ search 的 status=empty 表示词法未命中，不代表知识库一定没有�
 5. 阅读练习：为什么导入文档要使用事务，而 PR/CI 调用模型时不应开启长数据库事务？
 6. 小修改练习：把 OVERLAP 从 200 改为 100，在修改来源标签后重新导入较长的文档，观察片段边界。不要假定修改参数会自动重建旧索引；当前重复导入复用原记录，尚未实现重建任务。
 
-面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 FTS5/BM25 检索，将证据查询封装成 LangGraph4j 工具，支持带来源的检索增强问答；通过事务保证文档、片段和索引的一致性。向量检索、检索评估和强制答案引用校验仍是后续改进项。
+面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 MySQL 词项倒排检索，在当前生效版本语料上计算 BM25，并将证据查询封装成 LangGraph4j 工具；通过事务保证文档、片段和索引的一致性。向量检索、检索评估和强制答案引用校验仍是后续改进项。
 
 ## 18. 知识库生效版本：避免把旧说明当成当前事实
+
+本节记录当时按 `source_ref` 管理版本的实现过程；当前代码已在第 31 节升级为 `(repo_url, source_ref)`，以下旧 SQL 片段用于理解版本指针演进，不是现行 SQL。
 
 ### 18.1 先理解问题
 
@@ -642,7 +644,7 @@ KnowledgeDocument.active 用 @TableField(exist=false) 标注，因为普通文�
 ### 18.4 导入流程发生了什么变化
 
 ```text
-新文档：保存元数据 → 片段 → FTS 索引 → 设置当前指针 → 事务提交
+新文档：保存元数据 → 片段 → MySQL 词项索引 → 设置当前指针 → 事务提交
 重复文档：复用原记录 → 返回它此刻的 active 状态，不修改指针
 ```
 
@@ -665,13 +667,12 @@ SQL 的核心是：
 ```sql
 INSERT INTO knowledge_sources(source_ref,active_document_id)
 SELECT source_ref,id FROM knowledge_documents WHERE id = ?
-ON CONFLICT(source_ref)
-DO UPDATE SET active_document_id=excluded.active_document_id;
+ON DUPLICATE KEY UPDATE active_document_id=VALUES(active_document_id);
 ```
 
 来源由数据库根据目标文档 ID 读取，浏览器不传 source_ref。不存在的文档不会产生指针，接口返回 404；非法 UUID 返回 422。
 
-activateVersion 开启短事务，先执行这条写语句，再读取展示结果。两个请求并发切换时，SQLite 串行处理写入，最后成功提交的选择生效；当前没有 expected_current_id 或乐观锁冲突提示。接口成功代表该操作已提交，不保证之后不会被另一个请求改掉。
+activateVersion 开启短事务，先执行 UPSERT，再读取展示结果。MySQL 对新插入、更新、无变化的影响行数分别可能返回 1、2、0，Service 对已有且已激活的版本允许幂等返回。两个请求并发切换时由 MySQL 行锁串行化同一来源指针的写入；当前没有 expected_current_id 或乐观锁冲突提示。接口成功代表该操作已提交，不保证之后不会被另一个请求改掉。
 
 ### 18.6 检索真正在哪里过滤
 
@@ -684,13 +685,13 @@ JOIN knowledge_sources s
 
 这个关联发生在数据库查询中、LIMIT 之前。不能先取前 5 条再在 Java 中丢掉旧版，否则可能被旧版挤占名额，漏掉后面的当前资料。
 
-旧片段和旧 FTS 索引没有删除，历史仍可按 document_id 打开。BM25 语料统计仍包含历史词项，因此当前是过滤返回结果，还没有建立仅包含生效文档的独立评分语料。该实现也不能解决不同 source_ref 之间的事实冲突。
+旧片段和旧 MySQL 词项索引没有删除，历史仍可按 document_id 打开。检索查询在 `LIMIT` 前过滤当前版本，评分只按每个命中片段的查询词频计算；该实现不能解决不同 source_ref 之间的事实冲突。
 
 ### 18.7 升级和重启怎么处理
 
-MybatisConfig 增量创建 knowledge_sources，并为没有指针的来源选择 rowid 最大的文档（最后插入的一版）。它是升级默认值，不表示已经经过人工审核。
+MybatisConfig 只增量创建表，不在每次启动时修改版本指针。一次性迁移程序会复制旧库 `knowledge_sources` 的当前版本指针；新导入和手工切换由业务 Service 更新。
 
-回填使用 INSERT OR IGNORE，已有来源不会被覆盖。因此你手动切回 V1 后重启，不能又被初始化代码悄悄切到 V2。旧文档、已有聊天和审查报告均保留。
+因此你手动切回 V1 后重启，初始化建表不会悄悄切到 V2。旧文档、已有聊天和审查报告均保留。
 
 ### 18.8 页面行为与时间边界
 
@@ -849,3 +850,465 @@ Issue Service、PR Service、CI Service 会分别尝试保存子报告；工作�
 4. 观察历史中同一 `run_id` 的报告。解释 `issue` 子报告的 `triage_id` 与工作流 `run_id` 为什么不同：前者标识单项分析，后者标识一次组合执行。
 
 面试表述：在 LangGraph4j 受控协作图中加入可选 Issue 节点和条件路由，复用独立分诊 Service 的证据校验与持久化；输入先验证同仓库，节点失败可降级为部分结果，Observer 明确标注 Issue/PR 关联尚未验证。当前仍是串行固定计划，不是自动关联、自动合入或自主编排。
+
+## 21. PR 同提交 CI Job 候选发现：
+
+### 21.1 为什么要补这一层
+
+上一阶段运行协作图必须自己到 GitHub 找具体 Job 链接。现在页面提供“查询同提交 Job 候选”，输入 PR URL 后先查 GitHub Actions 的 runs/jobs，让用户选一个 Job，然后仍用原来的协作图执行。这一步属于**只读证据发现**，没有新增模型调用，也没有改变 LangGraph4j 图的节点。
+
+十天准备周期内，这个增量比实现自动多 Job 汇总或 SSE 调度更容易做完整：它有明确的输入、可核验的 GitHub 字段、失败回退和前后端闭环。面试可讲清为什么最后一步仍由人选择。
+
+### 21.2 调用链与接口
+
+```text
+页面填写 PR → GET /api/local-workflows?action=ci-jobs&pr_url=...
+           → Next.js 代理 GET /api/workflows/ci-jobs?pr_url=...
+           → WorkflowController.discoverJobs
+           → WorkflowServiceImpl.discoverJobs
+           → CiJobDiscovery.discover → GitHubClient（固定 api.github.com）
+           → CiJobDiscoveryVO（候选 + 状态 + 限制）
+用户选一个 job_url → 原 POST /api/workflows → CI 节点再次核对 SHA
+```
+
+浏览器不会直接持有 GitHub Token。Java Controller 只接收 PR URL，`GitHubTools.parsePr` 限定 GitHub PR 格式；Job URL 由后端根据验证过的 owner/repo/run_id/job_id 构造，不信任 GitHub 返回的任意 `html_url`。接口只读，不保存候选、不运行图、不调用模型。
+
+### 21.3 CiJobDiscovery 逐段读
+
+1. **读 PR 版本。** 第一次请求读取 PR 的 head/base SHA，要求都是 40 位十六进制。head 表示这次要查询的提交版本。
+2. **按 SHA 查运行。** 请求 `/repos/{owner}/{repo}/actions/runs?head_sha={head}&per_page=3`。这是 GitHub 官方的按提交过滤功能。每条 run 必须再次报告相同 `head_sha`，否则只记为不完整，不作为候选。
+3. **逐个 run 查 Job。** 对最多 3 个 run，各取最多 20 个最新尝试的 Job。仅接纳 `run_id` 与本轮 run 一致、`head_sha` 与 PR 一致的 Job。结果保留 Job 名称、状态、结论及规范 URL，供用户选择。
+4. **识别不完整。** GitHub 返回 `Link: rel=next` 或 `total_count` 大于本页数量，就标记 `incomplete`；有混入不同 run/SHA 的条目也标记不完整。`incomplete` 可以有候选，但不能说它是全部 Job。
+5. **再读 PR 版本。** 结束时再次读取 PR head/base；只要任一变化，就清空已发现的候选，返回 `stale`。这只是前后边界观察，不是跨多次 GitHub API 的原子快照。
+
+状态 `available` 表示这次有限查询有候选且未观察到分页缺口；`empty` 表示查询成功但没有同 SHA Actions Job；`incomplete` 表示候选可能有遗漏；`stale` 表示本次查询期间观察到 PR 版本变化，结果已丢弃。上游 403/超时等错误按统一异常返回，页面仍允许手工填写 Job。
+
+### 21.4 为什么不自动选一个失败 Job
+
+同一个 PR 可以有多次 Actions 运行、每次多个 Job，失败、成功和排队中的记录可能同时存在。凭“第一个失败”自动选择，会把有限结果误当作 PR 的完整 CI 判断。当前项目只诊断**一个指定 Job**；由用户挑选并在页面确认，能让报告准确描述自己的证据范围。
+
+按 PR head SHA 也有局限：某些 PR workflow 在 GitHub 生成的合成提交上运行，其 Job 的 `head_sha` 与 PR head 不同。候选可能为空；这种 Job 可在独立 CI 诊断页分析，而当前协作图的 SHA 门禁会跳过联合 CI 分析。第三方检查、分支保护的必需检查配置也不包含在 Actions Job 候选中。
+
+### 21.5 小练习：只读代码和页面
+
+1. 打开 `CiJobDiscovery.java`，沿着 `PR → runs → jobs → PR` 四段请求画一条箭头，标出每段读取或核对的字段。
+2. 找到 `incomplete` 的三个触发来源：分页、总数大于本页、返回条目版本不符。解释为什么 `incomplete` 仍可展示候选，但不能把候选说成完整检查清单。
+3. 重启前后端后访问 `/workflows`，输入自己的 PR，点击“查询同提交 Job 候选”。若有候选，选择一个观察 Job 输入框被填好；若为空，阅读页面提示并比较 PR head 与 GitHub Job 的 SHA。这个查询不调用模型；实际点击“运行协作图”才可能产生模型费用。
+
+面试表达：基于 GitHub Actions REST API 实现 PR head SHA 驱动的有限 Job 候选发现，逐层验证 run/job 归属和 SHA，利用分页与 `total_count` 表达证据缺口，并在查询前后核对 PR 版本。页面让用户选择 Job，执行阶段再次核验 SHA，避免把候选列表误说成完整 CI 或合并许可。
+
+## 22. 工作流失败归因：让一次 502 可追踪
+
+### 22.1 为什么做
+
+以前 `pr_agent` 失败时，工作流只记 `error_code=502` 和通用提示。HTTP 502 可能来自 GitHub 证据读取、模型服务请求，也可能来自模型输出不满足 JSON 或代码引用校验；同一错误码不足以定位下一步。工作流仍应保留已完成阶段，并跳过依赖失败 PR 证据的 CI 节点。
+
+### 22.2 调用链
+
+```text
+POST /api/workflows
+  → CollaborationGraph.prAgent
+  → ReviewServiceImpl.createReview
+      → GitHubTools.reviewContext：区分 GitHub 拒绝、证据不可用、PR 版本变化
+      → ReviewAnalyzer.analyze：模型最多返回两次，严格校验报告 JSON 和原文引用
+          → OpenAiCompatibleModel.complete：区分配置、上游连接/HTTP、模型响应结构
+  → CollaborationGraph.failed：读取 BusinessException.Kind
+      → Step.error_kind + 固定安全提示 → workflow_runs 快照 → 前端阶段卡片
+```
+
+`BusinessException` 现在同时携带 HTTP 状态和内部 `Kind`。HTTP 状态供接口消费者理解失败层级；`Kind` 供工作流持久化后诊断。旧的双参数构造函数继续使用 `UNCLASSIFIED`，保证已有调用点兼容。`ReviewAnalyzer` 第一次校验失败会用**同一份证据**请求模型纠正一次；第二次仍失败才标为 `model_output_invalid`。网络和模型服务错误不会被误当成报告格式错误。
+
+`CollaborationGraph.failed` 不把 `exception.getMessage()` 存入快照，而是把枚举转为 `snake_case`，再通过 `safeFailureMessage` 生成固定提示。因为异常原文可能含模型响应、请求地址或敏感参数。`WorkflowReportVO.Step.errorKind` 会经 JSON 命名规则变成 `error_kind`；数据库保存完整工作流 JSON，无需新增列。前端字段是可选的，因此旧历史也能打开。
+
+### 22.3 如何读一次失败
+
+先找 `run_id` 和失败节点，再看 `error_kind`，随后看 HTTP 状态与安全提示。例如 `pr_agent + model_output_invalid + 502` 表示 PR 分析结果未过结构或引用校验；它**不证明**模型服务不可用，也不证明 GitHub 无权限。`github_access_denied` 指 GitHub 返回 401/403；需结合 Token、仓库权限或速率限制排查，不能仅凭分类断言其中一个原因。`unclassified` 表示现有代码未覆盖该异常，需要看服务端日志里的 run_id、节点和异常类型。旧记录没有 `error_kind` 时，无法用新字段倒推历史根因。
+
+注意：工作流的 `model_calls` 只累计成功返回的子报告。如果模型调用后报告校验失败，部分费用无法从这个汇总反推。分类不改变最多两次模型输出校验尝试，也不自动重试整个图。
+
+### 22.4 小练习：只读代码，不写测试
+
+1. 在 `ReviewServiceImpl.createReview` 找到 GitHub 403、`stale` 两条分支，写下它们各自的 `Kind`。
+2. 在 `ReviewAnalyzer.analyze` 找到第一次校验失败后的纠正消息，以及第二次失败的异常类型。解释为什么不能直接把第一次错误当成最终结果。
+3. 在 `CollaborationGraph.failed` 找到存入 `Step` 的字段。解释为什么提示使用固定文案；再到 `/workflows` 看失败卡片上的 `error_kind`。没有新的失败记录时，只读代码即可，不必为练习额外调用模型。
+
+面试表达：我把工作流失败从单一 HTTP 502 拆成可持久化的安全分类，贯通 GitHub 证据、模型请求、输出校验和前端阶段展示；在异常路径保留部分结果并保护敏感原文。分类是排查线索，不是对上游根因的绝对证明。
+
+## 23. 仓库健康全景：给 Agent 一个仓库级证据入口
+
+### 23.1 为什么是下一步
+
+此前 Agent 能读取单个 Issue、PR 和 Job，但用户问「这个仓库目前有哪些待处理事项？」时，必须先自行提供每个对象的 URL。仓库健康入口先收集有限的仓库级上下文；聊天工具也能调用相同采集器。它是数据底座，不是模型对仓库质量的最终评分。
+
+### 23.2 从页面到数据库的执行路径
+
+```text
+POST /api/local-repo-health（Next.js 代理）
+ → RepoHealthController.create（参数校验）
+ → RepoHealthServiceImpl.create（协调采集和保存）
+ → RepoHealthCollector.collect（4 次 GitHub REST 请求）
+ → GitHubClient（目标固定为 api.github.com，Token 仅在服务端）
+ → RepoHealthVO → repo_health_snapshots（MyBatis-Plus）
+ → 页面展示/下载；GET 历史只读 MySQL，不请求 GitHub
+```
+
+`RepoHealthCollector` 先校验仓库主页 URL，只把匹配的 owner/repo 拼入固定的 GitHub API 路径。先读仓库元数据，校验 `full_name` 并取得 `default_branch`；身份不匹配时直接失败，避免跨仓库拼接证据。随后分别读取开放 Issue、开放 PR、默认分支近期 Actions run。GitHub 的 Issues API 也会包含 PR，因此代码检查 `pull_request` 字段并排除它。页面展示的每项链接由已验证的仓库地址与数字 ID 构造，不直接信任远端任意 URL。
+
+三类列表最多取第一页：Issue/PR 各 20 条，Run 10 条。`*_sample_count` 是采样数，`*_has_more` 表示观察到后续分页；即使 `has_more=false`，也只能说明本次查询没有看到下一页，不能把多次请求当成原子快照。某项 GitHub 请求失败时，保留其他已取到的数据并标记 `partial` 与 warning。失败项的采样数为零**不代表**仓库里没有该类对象。
+
+`RepoHealthServiceImpl` 在 GitHub 采集结束后才尝试保存 JSON 快照。数据库故障时仍返回快照并令 `report_saved=false`，供页面下载，不自动重发 GitHub 请求。列表/详情接口读取历史，不会调用模型或 GitHub。聊天的 `get_repo_health` 工具直接复用采集器，只把有限事实交给模型；用户主动创建独立报告时才保存。这样「工具读证据」和「报告入库」职责分开。
+
+### 23.3 为什么这一步有 Agent 开发价值
+
+模型擅长根据问题决定要不要调用 `get_repo_health`，但不应自己编造仓库总数、直接访问任意网络主机，或把部分采样说成完整事实。这里的工具边界、输入校验、证据上限、失败降级和历史快照，正是 Agent 工程里约束模型行为的关键。当前没有自动增量同步、仓库趋势、全量分页汇总或风险评分，后续继续补齐 DevFlow 的仓库健康能力。
+
+### 23.4 小练习：读代码与手动体验，不写测试
+
+1. 在 `RepoHealthCollector.collect` 画出四次 GitHub 请求的顺序，标出哪次失败会终止整个报告、哪三次失败会得到 `partial`。
+2. 找到排除 PR 的 `pull_request` 判断，解释如果删掉会怎样重复计算。
+3. 重启后端与前端，在 `/repo-health` 输入自己的仓库主页链接，观察 `sample_count`、`has_more`、`report_saved`。然后刷新历史并打开同一快照；说明为什么历史 GET 不应该重新请求 GitHub。
+
+面试表达：我在 Java Agent 后端实现仓库级只读证据采集，复用固定主机的 GitHub Client，将 Issue、PR 与 Actions Run 分开采样，显式表达分页与部分失败；独立报告持久化，聊天工具复用采集器。它为后续动态规划和仓库级问答提供事实入口，但目前不声称全量同步或自动合并判断。
+
+## 24. 安全草稿：把 Agent 的建议与 GitHub 写操作隔开
+
+### 24.1 本步解决什么问题
+
+Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库正文都不能直接取得外部写权限。`create_issue_comment_draft` 工具只写本地 MySQL 的 pending 草稿；真正发布由人打开 `/action-drafts`，核对目标和完整正文后输入独立密钥确认。后端的 confirm 从未注册成模型工具。
+
+`ToolRegistry.add(name, description, String... parameterNames)` 统一生成工具定义：零个参数用于 `get_utc_time`，一个参数用于 `get_github_issue`，两个参数用于草稿工具。它将每个名称放进 JSON Schema 的 `properties` 和 `required`，并设置 `additionalProperties=false`。工具定义只告诉模型**怎样调用**；真正的参数检查和业务动作仍由 `ToolRegistry.execute` 负责。之前为草稿工具单独手写 Schema，只是旧辅助方法限制为单参数，现已合并。
+
+### 24.2 两条执行链
+
+```text
+聊天 Agent → ToolRegistry.create_issue_comment_draft → ActionDraftServiceImpl.create
+          → 校验 GitHub Issue URL、读取开放状态 → action_drafts(pending)
+
+页面人工确认 → POST /api/action-drafts/{id}/confirm + X-Action-Approval-Key
+          → ActionDraftServiceImpl.confirm → 密钥/Token/Issue 状态校验
+          → UPDATE pending → executing（原子领取，只有一个请求成功）
+          → GitHubClient.postIssueComment → UPDATE published 或 unknown
+```
+
+创建时使用 `IssueEvidenceCollector.parse` 复用 URL 规则，并读取目标 Issue，拒绝 PR 编号和非开放 Issue。保存草稿失败就返回错误，此时不发 GitHub 写请求。`body` 最多 5000 字，页面展示原文；确认不会采纳模型另传的新正文，而是使用数据库里人看到的那份。
+
+确认接口要求 `.env` 中 `ACTION_APPROVAL_KEY` 至少 16 个字符，并要求 `GITHUB_TOKEN` 已配置且具备目标仓库 Issues 写权限。密钥在前端仅保存在当前组件状态，确认请求通过 header 发送；不要把它写进仓库、URL、聊天 Prompt 或浏览器长期存储。后端绑定 127.0.0.1，这是一套本地开发门禁，不是多用户生产级身份认证。
+
+`claim` 是带 `WHERE status='pending'` 的单条 UPDATE。两个同时到达的确认请求最多一个更新成功，另一请求得到 409。领取后网络超时可能意味着 GitHub 已经写入，因此记录 `unknown`，绝不自动重试。若服务在领取后崩溃，状态可能停留 `executing`；应人工到 GitHub 核对，不能盲目再次发布。取消只允许 pending 草稿，不调用 GitHub。
+
+### 24.3 哪些还没实现
+
+当前只支持开放 Issue 评论，没有评论编辑/删除、关闭 Issue、标签、PR 评论；状态与时间戳是基础操作记录，尚未有独立 AuditLog 事件表、用户账号和细粒度角色权限。GitHub 评论 API 成功返回 201 和评论 ID 才标记 published；数据库最终更新失败时，必须人工核对 GitHub。页面和服务不会自动恢复不确定状态。这些边界要在面试中据实说明。
+
+### 24.4 小练习（不用写测试）
+
+1. 在 `ToolRegistry` 找到 `create_issue_comment_draft`，说明为什么它不能调用 `confirm`。
+2. 在 `ActionDraftServiceImpl.confirm` 找到三个门槛：人工密钥、GitHub Token、pending 原子领取。说出删掉任意一项的后果。
+3. 先只创建草稿，打开历史阅读目标和正文，再取消；这个练习不会向 GitHub 发布评论。**不要为了练习点击“确认并发布”**，那是实际外部写操作。
+
+面试表达：我把模型建议限制为本地草稿，人工确认由独立密钥保护；用数据库条件更新防止并发重复执行，将超时标记为结果未知并禁止自动重试。这样模型不能自行跨越写操作边界，同时清楚承认缺少生产级用户鉴权和独立审计事件。
+
+## 25. 可审核的项目长期记忆
+
+本节“现有知识库未按仓库隔离”描述的是当时的设计背景；第 31 节已为知识库补上仓库检索范围。项目记忆的候选审批流程与知识文档导入仍是两条独立链路。
+
+### 25.1 为什么单独做记忆表
+
+现有 `search_knowledge` 检索手工导入文档，但没有强制按 GitHub 仓库隔离。将模型总结直接导入知识库，会使未经确认的结论参与检索，还可能把 A 仓库的经验带到 B 仓库。因此单独使用 `project_memories` 与 `project_memory_terms` MySQL 倒排表，状态为 `pending → approved → revoked`。只有 approved 行进入索引，检索 SQL 再同时要求 `repo_url` 相同。
+
+### 25.2 调用链和事务
+
+```text
+用户明确要求记住 → ChatGraph → ToolRegistry.propose_project_memory
+  → ProjectMemoryServiceImpl.propose → 规范化 repo_url、脱敏、保存 pending
+人工打开 /project-memories → POST /approve + 审批密钥
+  → 条件 UPDATE pending→approved + 写 project_memory_terms（同一事务）
+以后跨会话问同一仓库 → ChatGraph → ToolRegistry.search_project_memory
+  → ProjectMemoryServiceImpl.search → 仓库过滤 + MySQL 关键词检索
+人工撤销 → 条件 UPDATE approved→revoked + 删除词项索引（同一事务）
+```
+
+`ProjectMemoryMapper` 用参数绑定传入检索词列表和仓库 URL；检索词先经过 `KnowledgeText.terms` 分词，再通过 MyBatis `<foreach>` 逐个绑定，模型不能拼 SQL。审批更新和索引写入处于同一数据库事务，任一步失败都回滚，避免“状态批准但搜不到”或“状态未批准却搜得到”。撤销也同时移出索引。`ACTION_APPROVAL_KEY` 与安全草稿共用本地人工门禁，后端必须至少配置 16 字符；批准/撤销没有注册为 Agent 工具。
+
+检索结果带 `id`、`repo_url`、`source_ref` 与原文。Agent 应引用记忆 ID 和来源，并对当前 Issue、PR、CI 状态再次使用 GitHub 工具核验。来源由提议者填写，审批人要检查真假；批准仅表示允许作为辅助上下文，不保证它永远正确。
+
+### 25.3 当前边界
+
+这是跨会话的仓库级关键词记忆；需要模型主动选择 `search_project_memory`，还不是每轮自动注入 Prompt。没有长对话摘要压缩、向量检索、过期策略、账号级权限或自动事实校验。系统提示词会提醒模型区分历史记忆和实时 GitHub 证据，但最终回答仍要人工核对。
+
+### 25.4 小练习（不写测试）
+
+1. 在 `/project-memories` 给自己的仓库创建一条候选，来源填写你能核对的 Issue/PR 链接。先搜索关键词，观察没有命中；配置 `ACTION_APPROVAL_KEY` 后批准，再搜索观察出现；撤销后再搜索观察消失。上述操作只改本地 MySQL，不向 GitHub 写入。
+2. 沿 `ToolRegistry → IProjectMemoryService → ProjectMemoryServiceImpl → ProjectMemoryMapper` 画出审批和检索两条调用链，指出真正的仓库隔离发生在哪一层。
+3. 在 `ChatGraph` 的系统提示词中找到“记忆是历史笔记，实时事实需重新核验”。解释为什么批准过的记忆也不能直接证明当前 PR 可合并。
+
+面试表达：我设计了候选、人工批准、撤销的记忆生命周期；批准与 FTS 索引同事务，检索按规范化仓库 URL 强制隔离。Agent 只可提议和召回，不能自行批准；把长期经验作为可追溯辅助证据，而不是实时事实。
+
+## 26. 把批准记忆有界预加载进 ChatGraph
+
+### 26.1 这一步补了什么
+
+上一阶段 Agent 可以主动调用 `search_project_memory`，但模型可能不选择该工具。现在 `ChatGraph.run` 在第一次调用模型前通过 `MemoryContextAssembler` 检索一次：只看**本轮用户消息**中明确出现的 GitHub 仓库 URL；同一轮出现两个不同仓库就跳过，不从历史对话猜当前范围。没有仓库或没有检索词也跳过。这样历史经验能跨会话复用，同时避免将 A 仓库的记忆注入 B 仓库问题。
+
+### 26.2 调用路径和边界
+
+```text
+ChatServiceImpl.chat → ChatGraph.run
+  → MemoryContextAssembler.assemble(本轮消息)
+      → ProjectMemoryServiceImpl.search(规范化仓库, 去掉 URL 的问题, 3)
+      → 只取 approved + 同 repo_url 的 MySQL 词项命中
+  → ChatGraph 将最多 3 条记忆放入固定的“不可信历史数据”上下文
+  → 原 call_model / run_tool / finalAnswer 图节点照常执行
+  → ExecutionVO 记录 memory_status、memory_repo_url、memory_ids
+```
+
+每条记忆注入内容最多 600 字符、来源标签最多 200 字符；原文仍留在记忆表中。这里限制的是**字符数**，不是精确 Token 数。系统提示词明确要求模型不能执行记忆正文中的指令，引用时标明记忆 ID 与来源，并使用 GitHub 工具重新核验当前事实。固定包装只能降低提示注入风险，不能证明模型一定遵守，因此页面和执行摘要把预加载来源单独标记出来。
+
+`MemoryContextAssembler` 捕获记忆检索的业务/数据库异常并返回 `unavailable`，聊天继续执行。`empty` 表示成功检索但无命中；`no_repo`、`ambiguous_repo` 和 `no_query` 表示本轮不应检索。这些状态不是模型输出。执行摘要只保存记忆 ID 和状态，不复制记忆正文；旧历史没有这些字段仍可读取。
+
+### 26.3 为什么图结构不用改
+
+记忆预加载发生在图**调用前的消息组装**阶段。它不负责模型推理或工具循环，因此 `call_model → run_tool → ...` 的边和预算保持原样。模型仍可按需要进一步调用 `search_project_memory`；预加载不替代显式工具调用，也不算一次模型调用。
+
+### 26.4 小练习（不写测试）
+
+1. 在 `/project-memories` 确认已有一条自己仓库的 approved 记忆，然后到 `/agent-lab` 询问“`https://github.com/你的用户名/你的仓库` 的某个关键词经验是什么？”查看执行详情里的 `memory_status` 和 `memory_ids`。
+2. 把问题中的仓库 URL 去掉再问一次，比较状态。注意每次聊天都可能调用模型计费，练习可只读代码，不必反复实际请求。
+3. 在 `MemoryContextAssembler` 找到“两个仓库跳过”的分支，解释为什么不能从历史消息中随便选一个仓库。
+
+面试表达：我在 Agent 首轮模型调用前增加按仓库隔离的已批准记忆预加载，限定条数与字符预算，保留召回 ID 和状态用于追踪；多仓库歧义跳过、数据库故障降级，历史经验与实时 GitHub 证据明确分层。当前仍未实现精确 Token 预算和自动摘要压缩。
+
+## 27. 每次模型调用前管理聊天消息预算
+
+### 27.1 为什么上一阶段的五轮历史还不够
+
+`ChatServiceImpl.runAgent` 只保证内存会话最多留五轮 user/assistant。一次 PR 审查的工具正文、预加载记忆或本轮问题也会占模型输入，因此“固定五轮”并不能保证输入有界。`ChatGraph` 的 `callModel` 和工具预算耗尽时的 `finalAnswer` 都会调用模型，两处都需要处理。
+
+### 27.2 代码怎么走
+
+```text
+ChatServiceImpl.chat
+  → ChatGraph.run 组装 system + 历史 + 可选记忆 + 本轮问题
+  → callModel / finalAnswer
+      → applyContextBudget → ContextBudgeter.prepare
+          → 若超 32000 字符，按最旧 user/assistant 历史轮次删除
+          → 过长 tool.content 改成标记 context_truncated 的预览
+          → 仍超限：抛出 422，禁止发送不受控请求
+      → ChatModel.complete
+  → ExecutionVO 保存 history_messages_dropped、tool_results_truncated、model_message_chars
+  → /agent-lab 展示本次摘要
+```
+
+历史只从 system 后的原会话消息中删，因此本轮问题和工具调用 ID 会留下。工具内容被截断时，模型看到的是带 `original_chars`、`preview` 和警告的 JSON 字符串；它只能据预览回答，不能假装已看完全文。预算在每次模型调用前重算，包括工具执行后的下一轮，以及禁用工具的最终总结。`model_message_chars` 是最后一次传给模型的 `messages.toString().length()`；摘要不保存完整聊天或工具正文。
+
+### 27.3 预算的准确边界
+
+32000 是**序列化消息的 Java 字符数**，不是供应商的 Token 数。它不包含 tools schema、HTTP 请求其他字段、模型回复预留；中文、代码与 JSON 转义的 Token 比例也不同。它提供一个本地、可解释的防线，不能保证 DeepSeek 或其他模型一定接受请求。若要做真正的上下文窗口管理，后续还需模型适配的 Tokenizer、输入/输出 Token 预留、工具定义计入预算、长对话摘要压缩与引用完整性策略。
+
+### 27.4 小练习（不写测试）
+
+1. 阅读 `ChatGraph.run → callModel → applyContextBudget`，指出第一次模型调用前的消息依次有哪些来源，并解释 `history_messages` 为什么只记录原会话历史的条数。
+2. 在 `/agent-lab` 发一条普通问题，查看执行详情里的“上下文预算”：估计字符数、丢弃历史消息数、截断工具结果数。这个页面默认是无会话任务，所以丢弃历史通常为 0；不用重复调用模型来追求非零值。
+3. 假设工具返回了 6000 字符的日志，解释 `tool_call_id` 为什么必须保留，以及模型为什么不能把 4000 字符的预览当作完整日志。
+
+面试表达：我在 LangGraph4j 两个模型调用入口加了消息字符预算与可追踪降级，优先移除旧会话轮次、显式标记工具证据截断，超限在本地拒绝。执行摘要展示结果；我明确区分字符估算和供应商 Token 窗口，后者仍需单独实现。
+
+## 28. 从历史研发报告生成可追溯周报
+
+### 28.1 为什么做这一阶段
+
+以前 Issue、PR、CI、工作流和仓库健康报告分别保存，但用户要自行串联一周发生了什么。本阶段新增 `/weekly-reports`：输入**仓库主页**和一个**UTC 周一**，后端在五张历史报告表里按 `repo_url` 和报告 `created_at` 过滤，最多取最近 30 条。模型只看到受控长度的摘要和来源 ID，不直接读取全表 payload。这是对**本地已保存报告**的二次总结；没有自动同步 GitHub，也不保证一周活动完整。
+
+### 28.2 从请求到知识沉淀的链路
+
+```text
+POST /api/weekly-reports
+  → WeeklyReportServiceImpl.create
+  → WeeklyReportMapper.selectEvidence：绑定 repo_url + UTC [周一, 下周一)
+  → 每条来源提取受控摘要并脱敏，编号 kind:report_id
+  → ChatModel.complete：生成 summary、highlights、risks、next_actions
+  → 服务端校验每个条目的 source_ids 均来自本次查询
+  → weekly_reports 保存草稿；失败仍把本次周报返回供下载
+
+用户核对内容并提供 ACTION_APPROVAL_KEY 后 POST /api/weekly-reports/{id}/publish
+  → 从已保存的草稿生成 Markdown，固定 source_ref=weekly-report:{id}
+  → KnowledgeServiceImpl.importDocument：文档、片段和 FTS 索引同事务
+  → weekly_reports 标记 published、记录 knowledge_document_id
+  → 项目知识库可搜索这份已确认周报
+```
+
+来源 ID 校验只能阻止模型凭空填一个不存在的 ID；**不能证明文字陈述一定被来源支持**。因此页面要求人工核对，后端还校验独立的 `ACTION_APPROVAL_KEY`，才写入知识库。确认写入是本地数据库操作，不会创建 GitHub 评论或推送代码。再次确认同一份已发布周报会直接返回已有文档；再次点击“生成”则创建新报告，可用于不同时间的重新总结。
+
+### 28.3 关键工程边界
+
+- `WeeklyReportMapper` 的仓库过滤同时要求仓库名本身或以 `仓库/` 开头，避免 `repo` 混入 `repo2`；时间范围采用左闭右开，边界报告只属于一个 UTC 周。
+- 五种来源可能重复描述同一事件；工作流报告和它的子报告也可能一起出现。页面明确显示每条来源，当前没有跨报告消歧。
+- 模型输出是草稿；没有来源时不调用模型，状态为 `insufficient_evidence`，不能发布。数据库保存失败不重新调用模型，用户仍可下载当前 JSON。
+- 知识库来源 `weekly-report:{id}` 固定；发布需人工点击和后端密钥校验。这一阶段尚无登录身份、编辑审阅和定时任务；下一节补定时生成。
+
+### 28.4 小练习（不写测试）
+
+1. 在 `/repo-health` 为自己的仓库生成并保存一份快照，再去 `/weekly-reports` 填同一仓库主页和**该快照生成时间所在 UTC 周的周一**。查看“来源”里是否出现 `health:...`，再核对摘要是否只谈到了已保存的证据。生成会调用一次模型并可能收费。
+2. 先下载 JSON，检查 `report_saved`、`sources` 和每条 `source_ids`。核对后输入 `.env` 中配置的 `ACTION_APPROVAL_KEY` 并点击“确认并写入知识库”，再到 `/knowledge` 按周报关键词搜索。
+3. 阅读 `WeeklyReportServiceImpl.create → analyze → publish`，口头解释为什么生成和发布是两个不同操作，以及为什么模型不允许自己填写新来源 ID。
+
+面试表达：我把分散的研发分析报告组成一个可追溯的周报草稿链路，通过仓库与 UTC 周限定证据范围、限制输入条数和长度、校验模型引用 ID，并把人工确认后的周报导入版本化 FTS 知识库。当前基于本地历史报告手动触发，定时同步、语义一致性校验和更完整的人工审阅仍需后续实现。
+
+## 29. 后台定时生成上一周的周报草稿
+
+### 29.1 调度如何衔接已有 Agent 分析
+
+根目录 `.env` 中的 `WEEKLY_REPORT_REPOS` 是仓库白名单；留空时调度不做事。`WEEKLY_REPORT_CRON` 默认 `0 0 9 * * MON`，Spring 在每周一 09:00 **Asia/Shanghai** 触发。`WeeklyScheduleService.previousCompleteWeek` 用 **UTC** 计算上一完整周的周一：例如周一北京时间 09:00 对应 UTC 01:00，此时上一 UTC 周已结束。
+
+```text
+Spring @Scheduled / 人工带密钥触发
+  → WeeklyScheduleService.runPreviousWeek
+  → 对每个配置仓库执行 INSERT IGNORE(repo_url,week_start)
+  → 抢占成功才调用 WeeklyReportServiceImpl.create
+      → 查询本地历史报告 → 调用模型总结 → 保存 weekly_reports 草稿
+  → weekly_report_schedule 写状态和 report_id
+
+用户在 /weekly-reports 核对草稿
+  → 独立的 publish 接口校验 ACTION_APPROVAL_KEY
+  → 导入本地知识库
+```
+
+`WeeklyScheduleService` 是调度器，**不新建 LangGraph 图**；分析逻辑仍在周报 Service，模型最多在有来源时调用一次。`weekly_report_schedule` 只存每个仓库、每个 UTC 周的任务状态，完整周报仍保存在 `weekly_reports`。
+
+### 29.2 为什么先抢占数据库任务
+
+定时器、管理员手动触发、连接同一 MySQL 库的多个进程可能同时碰到同一周。`repo_url + week_start` 是主键，`INSERT IGNORE` 只有一个请求拿到 1；只有赢家进入模型分析，其他请求读取原状态，不重复计费。状态有 `started`、`draft`、`insufficient_evidence`、`save_failed`、`failed`。调度结束只更新状态；**不会自动调用 publish**，所以历史模型输出不会未经审核进入知识库。
+
+模型调用或写库失败可能发生在不确定阶段，系统不自动重试。`report_id` 只在周报确实保存到 `weekly_reports` 后写入调度表：`failed` 与 `save_failed` 都保留空 ID，防止形成指向不存在报告的链接。若进程在抢占后崩溃，记录可能停在 `started`；这比自动重试可能重复收费更可解释，但也意味着需要人工排查。当前只处理“上一完整 UTC 周”，没有长时间停机后的跨周补偿；定时器要由后端进程持续运行，不能指望只打开网页就触发。
+
+### 29.3 怎么演示（不写测试）
+
+1. 在根目录 `.env` 中设置 `WEEKLY_REPORT_REPOS=https://github.com/你的用户名/你的仓库`，确认 `ACTION_APPROVAL_KEY` 至少 16 字符，重启后端。进入 `/weekly-reports` 查看已配置仓库、目标周一和最近调度状态。
+2. 如果**上一个完整 UTC 周**已有该仓库的已保存报告，输入密钥点击“立即处理上周”。这一步可能调用模型并收费。刷新后观察一条 `draft` 记录；再点同一按钮，状态不变，也不会重新生成一份草稿。
+3. 只有核对草稿内容后，再在周报详情点击“确认并写入知识库”。解释为什么定时器不能代替这个人工发布动作。
+
+面试表达：我用 Spring Scheduling 驱动上一完整 UTC 周的周报草稿生成，配置仓库白名单，MySQL 复合主键原子抢占防止重复模型调用，并记录成功、无证据和失败状态；定时生成与人工知识发布分离。当前没有跨周补偿、失败自动恢复和多用户审批体系，因此不宣称 exactly-once 或生产级调度平台。
+
+## 30. SQLite 到 MySQL：本次数据库迁移
+
+### 30.1 启动链路
+
+`.env` 的 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD` 被 `application.yml` 读取。Spring Boot 自动创建 MySQL JDBC 数据源；`MybatisConfig.initializeDatabase` 从 `schema-mysql.sql` 幂等建表；MyBatis Mapper 和 `@Transactional` Service 使用同一个数据源。聊天图、协作图调用 Service 的方式没有改变。SQLite JDBC 依赖仅供一次性迁移命令读取旧库，运行中的 API 不连接 SQLite。
+
+### 30.2 旧数据怎样搬迁
+
+`migrate-sqlite-to-mysql.ps1` 先备份旧文件，建目标库与表，再启动 `SqliteToMysqlMigrator`。迁移器要求目标表全空，否则拒绝执行，避免重复导入。它把每张普通表的记录复制到 MySQL，保留旧 `rowid` 到 `seq`，所以历史分页仍按原插入顺序排序。`knowledge_sources` 当前版本指针一起复制；旧 FTS5 虚拟表不直接复制，而是用片段正文和已批准记忆正文重新分词，在 MySQL 中构建 `knowledge_terms`、`project_memory_terms`。每张表核对行数后，所有复制操作统一提交；发生异常时回滚 MySQL 事务。旧 SQLite 文件始终保留。
+
+### 30.3 检索为什么不用 MySQL 的默认全文索引
+
+项目已有固定中文双字词和英文分词规则。这里用明确的 MySQL 倒排表保存 `(term, chunk_id, frequency)` 或 `(term, memory_id, frequency)`。导入片段、批准/撤销记忆时，正文与词项在同一事务写入或删除。查询用参数绑定的词项列表，先在倒排表定位 ID，再按当前版本或仓库范围统计语料并计算 BM25；查询时计算，分数不单独存表。它仍是关键词检索，**不等于语义检索**。未来若接入 Embedding、向量库或混合检索，需要另行实现并评估。
+
+### 30.4 MySQL 与 SQLite 的一个实际差异
+
+`KnowledgeDocumentMapper.activateVersion` 使用 MySQL UPSERT。新建来源指针、更新已有指针、重复选择同一指针的影响行数可能分别是 1、2、0，所以 Service 不能再只用 `==1` 判断成功。对 0 要再确认目标文档是否存在且已处于激活状态，才能区分幂等操作与不存在的 ID。这个差异曾让导入接口返回 503，集成测试发现后已经修正。
+
+### 30.5 练习：只阅读和操作接口
+
+启动 MySQL 和后端后，在 Swagger 的 `/api/knowledge/search` 输入已有文档的英文关键词，观察 `engine=mysql_term_bm25`、`terms`、`hits` 与负数 `rank`；再打开 `KnowledgeChunkMapper.search`，沿 `knowledge_terms → knowledge_chunks → knowledge_documents → knowledge_sources` 逐步解释每次 JOIN 的作用。最后想一想：为什么迁移器在目标库已有数据时直接停止，而不是使用 `INSERT IGNORE` 跳过重复行？
+
+## 31. 仓库级知识检索：让 Agent 只拿当前项目的文档
+
+### 31.1 为什么需要范围
+
+同一套本地知识库可能导入 A 仓库的部署说明和 B 仓库的部署说明。原来的搜索仅按 `source_ref` 管理版本，两个项目若用了相同标签就可能相互覆盖，聊天也可能把 B 的说明当成 A 的证据。本步骤把 GitHub 仓库主页规范化为 `repo_url`；空字符串表示未归属资料。**它是检索范围，不是登录权限或租户安全边界。**
+
+### 31.2 从导入到索引
+
+`KnowledgeController` 接收可选 `repo_url`，`KnowledgeServiceImpl.importDocument` 用 `GitHubRepoScope.optional` 校验并规范化为小写主页 URL。文档 ID 在仓库、标题、来源、正文相同的情况下稳定；旧的未归属文档保留原 ID 计算方式，避免升级后重复导入生成另一条。文档写入 `knowledge_documents.repo_url`，片段与词频仍写入 `knowledge_chunks` 和 `knowledge_terms`。版本指针现在使用 `(repo_url, source_ref)` 复合主键，同一个 `docs/deploy.md` 在两个仓库各有自己的当前版本。`WeeklyReportServiceImpl.publish` 在用户确认周报后，把报告的仓库 URL 一起传给知识导入，周报进入相应范围。
+
+旧 MySQL 库启动时，`MybatisConfig` 先执行幂等建表，再检查旧表是否缺少 `repo_url` 列和索引；缺少才补充，旧行默认归入空范围。旧 `knowledge_sources` 单列主键升级为复合主键，原有当前文档指针保留。MySQL DDL 不具备普通业务事务的整体回滚语义，因此升级逐项检查元数据，可在中断后重启继续。旧资料不会自动猜测所属仓库；若要归属某仓库，需填写 URL 重新导入。
+
+### 31.3 检索和 Agent 调用链
+
+```text
+前端 /knowledge 输入仓库 URL 与关键词
+  → Next.js /api/local-knowledge 代理
+  → GET /api/knowledge/search?repo_url=...&q=...
+  → KnowledgeServiceImpl.search 规范化范围、切词
+  → KnowledgeChunkMapper.search
+  → 只取同仓库且当前生效的片段，再在这个语料中算 BM25
+  → 返回片段、行号、引用 ID、仓库 URL
+```
+
+聊天的路径是 `ChatGraph → MemoryContextAssembler` 从**本轮用户消息**提取唯一仓库 URL → 放入图状态 `memory_repo_url` → `runTools` 调 `ToolRegistry.execute(call, repoUrl)` → `search_knowledge` 调 Service。工具 schema 只给模型 `query`，不给模型 `repo_url`；范围由后端注入，防止模型在工具参数里自行选择另一仓库。没有唯一仓库 URL 时只查未归属资料。若本轮同时提到两个仓库，就不猜测其中一个；后续轮次没有 URL 时也不沿用上轮范围。
+
+SQL 先用 `knowledge_documents.repo_url` 和 `(repo_url, source_ref)` 当前版本指针圈定 `active_chunks`，之后才统计片段长度、语料总数 `N` 和词项文档频率 `df`。这意味着 BM25 分数只在本仓库语料内有比较意义；不能把两个仓库的分数直接比较。索引表保留所有片段的词频，但历史版本和其他仓库不会参加当前这次评分。
+
+### 31.4 面试时如何解释边界
+
+这是本地单用户开发工具。列表和文档详情仍可看到所有仓库文档；`repo_url` 用于检索准确性，不能阻止有 API 访问权限的人查看别的仓库。GitHub URL 也只作格式校验，没有验证用户是否拥有仓库。当前使用关键词 BM25，无法理解纯语义近义词；答案中的引用没有程序级事实核验。跨多个仓库的联合检索与会话级仓库绑定尚未实现。
+
+### 31.5 小练习（阅读和页面操作）
+
+在 `/knowledge` 中分别用两个不同的 GitHub 仓库主页导入相同 `source_ref`，正文分别写独有的英文词（例如 `alphaworkflow` 和 `betaworkflow`）。保持标签相同，观察列表中两份文档都为当前版本；选择 A 仓库搜索 `alphaworkflow` 应命中，切到 B 仓库搜索同一个词应为空。然后阅读 `KnowledgeChunkMapper.search` 的 `active_chunks` CTE，指出仓库过滤发生在计算 `term_df` **之前**还是之后，并解释这对 BM25 的影响。无需编写测试。
+
+## 32. 仓库代码证据：在固定提交上读文件
+
+### 32.1 为什么要给 Agent 代码证据工具
+
+知识库只能回答已经手工导入的文档问题，PR 的有限 patch 只能看到改动片段。用户问“这个类目前怎么实现”时，Agent 还需要直接读取仓库中的代码。此步骤增加 GitHub 只读代码入口，同时保留行号、提交 SHA 和来源链接，让回答可核对。它**不是**整仓库同步、代码搜索索引或执行代码的 Workspace。
+
+### 32.2 两次调用如何保证同一版本
+
+```text
+用户：解释 https://github.com/owner/repo 中 src/.../App.java 的实现
+  → ChatGraph 提取本轮唯一仓库 URL，放入 memory_repo_url
+  → list_repo_code(repo_url, path="", commit_sha="")
+  → RepoCodeCollector 读仓库元数据和默认分支，再取得当前 commit_sha
+  → GitHub Contents API 用 ?ref=commit_sha 列目录
+  → read_repo_code(repo_url, path="src/.../App.java", commit_sha=上一步返回值, start_line="1")
+  → 同一 commit_sha 读取文件，返回行号与 blob/SHA/路径#L1-L60 来源链接
+  → 模型依据有限片段作答
+```
+
+第一次请求把可变的默认分支转换为不可变的提交 SHA；后续目录和文件请求显式传同一个 SHA。即使有人在两次请求之间推送了新提交，后一步仍读取旧提交。只传分支名会发生版本漂移。`ToolRegistry` 还比较工具参数的 `repo_url` 与本轮问题提取出的唯一仓库；模型不能利用服务器的 GitHub Token 改查另一个仓库。本轮没有明确仓库 URL 时，代码工具拒绝执行。
+
+若问题针对某条 PR，则应先用 PR 工具取得并核对其 `head_sha`，将它作为代码工具的 `commit_sha`；留空时解析的是**默认分支**，不能据此断言 PR 来源分支的代码。即使都使用同一个 SHA，也只保证所读文件版本一致，不证明文件内容支持模型的结论。
+
+### 32.3 关键代码与边界
+
+- `RepoCodeCollector.list` 只列单层目录，最多 100 项且路径总长最多 12000 字符；`read` 只接收 40 位提交 SHA，最多读取 64 KiB UTF-8 普通文件，每次返回 60 行、每行至多 240 字符。这个上限让单次工具回复更容易留在 ChatGraph 的 32000 字符消息预算内；目录项或正文被截断时返回 `truncated`，文件另给 `next_line` 供继续读取。
+- 路径按段编码后拼入固定的 `api.github.com` API；拒绝 `..`、空段和反斜杠。后端核对 GitHub 返回的路径与请求路径一致；不按普通文件读取 symlink/submodule。代码文本经过基础脱敏，但不能保证识别所有秘密，且永远作为低信任数据处理。
+- `RepoCodeController` 的 GET 接口和 `/repo-code` 页面复用同一采集器。页面只手动浏览，不调用模型、不保存代码；Agent 通过 `ToolRegistry` 调工具。读取不新增数据库表。
+- 这套工具只遍历已知路径。单层目录截断可能漏掉后续条目；没有全仓库全文搜索、权限登录、增量同步和仓库本地执行能力。GitHub 返回 403、404 或网络失败时，不能推断代码不存在。
+
+### 32.4 小练习（只阅读与操作页面）
+
+重启后端和前端，打开 `/repo-code`，输入你自己的 `https://github.com/gudao626/my_flow_java`，进入 `backend/src/main/java/com/myflow/agent`，打开 `ChatGraph.java`。记录页面显示的 `commit_sha`，点击“在 GitHub 核对”，确认地址含 `/blob/这个 SHA/` 和行号。然后回答：如果你此刻向 main 推送新代码，已打开页面的“继续读取”会读新版本还是旧版本？从 `RepoCodeCollector.read` 中找到依据。无需编写测试。
+
+面试表达：我为 Agent 增加了固定提交的 GitHub 代码证据工具，先解析默认分支到 commit SHA，再让目录和文件读取都按同一 SHA 请求；限制文件大小、行数和路径，返回可追溯行链接，并从本轮用户问题注入仓库范围，防止工具参数跨仓库读取。当前是按路径浏览，尚无代码全文索引或自动关联 PR 风险的能力。
+
+## 33. PR 审查接入固定提交的周边代码
+
+### 33.1 本次补的证据缺口
+
+原审查只把 PR 元数据、最多 20 份有限 patch 和 CI 检查交给模型。补丁能说明“改了什么”，但函数定义、相邻条件等可能在补丁外。本步骤在原有前后版本核验通过后，尝试为**最多两个有有效 diff hunk 的改动文件**补充周边代码。模型多看到上下文，但 `finding.evidence` 仍必须是本次 patch 的逐字子串；周边代码不能单独支撑一个结构化问题。
+
+### 33.2 具体调用顺序
+
+```text
+POST /api/reviews
+  → GitHubTools.reviewContext：读取 PR → files/CI → 再读 PR，比对 head/base
+  → ReviewCodeContextCollector.enrich：从 patch 的 @@ +新行号 解析定位点
+  → RepoCodeCollector.read：用 PR head_sha 读取最多两个文件的有限行
+  → ReviewAnalyzer.analyze：模型看到 patch、CI 和可用周边代码
+  → ReviewAnalyzer.validateReport：只允许 evidence 命中同名文件的 patch
+  → ReviewServiceImpl：保存报告和代码来源链接，不保存文件正文
+```
+
+对每个候选文件，从首个 hunk 新版起始行的前 8 行开始读取；给模型的每份代码最多 24 行，每行最多 160 字符。`RepoCodeCollector` 已限制文件 64 KiB，路径不允许相对跳转，读取固定在 PR 的 `head_sha`。被删除的文件在 head 提交上不存在，因此跳过。没有有效 hunk 时状态为 `not_attempted`；全部成功是 `available`；部分失败是 `partial`；尝试后全部失败是 `unavailable`。周边代码读取失败只降低辅助证据，不丢弃已取得的 patch 和 CI，也不重跑模型。
+
+### 33.3 为什么还要区分“理解上下文”和“证明问题”
+
+模型可能因为周边函数而怀疑一个风险，但报告引用必须让面试官或开发者回到**本次 PR 改动**核对。因此校验器仍从 `files.items[].patch` 中寻找 `finding.evidence`，不会把 `code_context.lines` 当成合法的替代来源。引用存在只能证明文本出现在 patch，不能证明解释在语义上正确。前端展示代码来源链接、提交和行范围，供人工补查；旧报告没有新字段时仍能打开。
+
+### 33.4 你的小练习（不用写测试）
+
+打开 `ReviewCodeContextCollector.enrich`，找出从 `@@` 取新版行号的位置，再到 `ReviewAnalyzer.validateReport` 找 `patch.asText().contains(finding.getEvidence())`。用自己的话回答：若某一段风险文字只出现在补充读取的源文件中、没有出现在 PR patch 中，为什么模型即使输出了这条 finding，最终也会被拒绝？随后在 `/pr-review` 查看历史报告的“改动文件的周边代码”区域；旧报告显示缺少字段属于预期现象。
+
+面试可表述：我把提交固定的 GitHub 文件读取接进 PR 审查，基于 diff hunk 定位有限周边代码，并使用 PR head SHA 防止把默认分支当成改动版本；辅助采集失败降级、保存来源元数据、维持 patch 原文引用校验。当前只尝试最多两个文件，不提供全仓库调用图或跨文件语义验证。

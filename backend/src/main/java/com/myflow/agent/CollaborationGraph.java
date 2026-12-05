@@ -6,6 +6,7 @@ import static org.bsc.langgraph4j.StateGraph.START;
 import com.myflow.common.Jsons;
 import com.myflow.dto.*;
 import com.myflow.exception.BusinessException;
+import com.myflow.exception.BusinessException.Kind;
 import com.myflow.github.*;
 import com.myflow.service.*;
 import com.myflow.vo.*;
@@ -259,22 +260,38 @@ public class CollaborationGraph {
     }
 
     private static void failed(WorkflowReportVO r, String node, long start, RuntimeException e) {
+        Kind kind = e instanceof BusinessException b ? b.getKind() : Kind.UNCLASSIFIED;
         log.warn(
-                "Workflow stage failed runId={} node={} type={}",
+                "Workflow stage failed runId={} node={} kind={} type={}",
                 r.getRunId(),
                 node,
+                kind,
                 e.getClass().getSimpleName());
-        // 不把未知异常正文、上游响应或密钥放进持久化报告。
-        step(
-                r,
-                node,
-                "failed",
-                start,
-                e instanceof BusinessException b ? b.getStatus() : 500,
-                "阶段失败；本次不自动重试，已返回的结果继续保留。");
+        // 只保存后端枚举与固定提示；不把上游响应、模型原文或异常 message 写入历史。
+        var stage =
+                step(
+                        r,
+                        node,
+                        "failed",
+                        start,
+                        e instanceof BusinessException b ? b.getStatus() : 500,
+                        safeFailureMessage(kind));
+        stage.setErrorKind(kind.name().toLowerCase(Locale.ROOT));
     }
 
-    private static void step(
+    private static String safeFailureMessage(Kind kind) {
+        return switch (kind) {
+            case GITHUB_ACCESS_DENIED -> "GitHub 拒绝读取审查证据；检查 Token、仓库权限或速率限制。";
+            case GITHUB_EVIDENCE_UNAVAILABLE -> "GitHub 审查证据不可用；检查上游状态后重试。";
+            case PR_VERSION_CHANGED -> "查询期间 PR 版本变化；请以新提交重新运行。";
+            case MODEL_OUTPUT_INVALID -> "模型输出未通过结构或原文引用校验；查看差异截断情况后重试。";
+            case MODEL_UPSTREAM_UNAVAILABLE -> "模型服务请求失败或超时；检查模型服务状态。";
+            case MODEL_CONFIGURATION_INVALID -> "模型配置不可用；检查 .env 并重启后端。";
+            case UNCLASSIFIED -> "阶段失败；原因尚未分类，请查看服务端日志。";
+        };
+    }
+
+    private static WorkflowReportVO.Step step(
             WorkflowReportVO r,
             String node,
             String status,
@@ -288,5 +305,6 @@ public class CollaborationGraph {
         step.setErrorCode(code);
         step.setMessage(message);
         r.getSteps().add(step);
+        return step;
     }
 }

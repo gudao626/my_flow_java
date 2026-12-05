@@ -5,6 +5,7 @@ import com.myflow.common.Jsons;
 import com.myflow.dto.WorkflowRequestDTO;
 import com.myflow.entity.WorkflowRecord;
 import com.myflow.exception.BusinessException;
+import com.myflow.github.CiJobDiscovery;
 import com.myflow.mapper.WorkflowRecordMapper;
 import com.myflow.service.IWorkflowService;
 import com.myflow.utils.PageUtils;
@@ -24,7 +25,13 @@ import java.util.UUID;
 @Slf4j
 public class WorkflowServiceImpl implements IWorkflowService {
     private final CollaborationGraph graph;
+    private final CiJobDiscovery jobDiscovery;
     private final WorkflowRecordMapper records;
+
+    @Override
+    public CiJobDiscoveryVO discoverJobs(String prUrl) {
+        return jobDiscovery.discover(prUrl);
+    }
 
     @Override
     public WorkflowReportVO run(WorkflowRequestDTO request) {

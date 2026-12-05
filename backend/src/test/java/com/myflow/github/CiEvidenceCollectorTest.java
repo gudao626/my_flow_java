@@ -18,7 +18,7 @@ class CiEvidenceCollectorTest {
     private final GitHubClient github = mock(GitHubClient.class);
     private final CiLogClient logs = mock(CiLogClient.class);
     private final FlowConfig config =
-            new FlowConfig("", "private-api-key", "", "private-github-token", "unused");
+            new FlowConfig("", "private-api-key", "", "private-github-token");
     private final CiEvidenceCollector collector = new CiEvidenceCollector(github, logs, config);
     private static final String URL = "https://github.com/o/r/actions/runs/123/job/456";
 

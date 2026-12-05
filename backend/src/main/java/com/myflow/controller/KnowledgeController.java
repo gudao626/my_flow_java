@@ -45,7 +45,8 @@ public class KnowledgeController {
     @GetMapping("/search")
     public Result<KnowledgeSearchVO> search(
             @RequestParam(defaultValue = "") String q,
+            @RequestParam(name = "repo_url", required = false) String repoUrl,
             @RequestParam(defaultValue = "5") int limit) {
-        return Result.ok(knowledgeService.search(q, limit));
+        return Result.ok(knowledgeService.search(q, limit, repoUrl));
     }
 }

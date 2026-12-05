@@ -75,10 +75,12 @@ async function checkKnowledge() {
     const get = (query) => route.GET(new Request(`http://localhost/api/local-knowledge?${query}`));
     assert.equal((await get("document_id=invalid")).status, 400);
     assert.equal(calls.length, 0);
-    const response = await get(new URLSearchParams({ action: "search", q: "启动后端 & port", limit: "5" }));
+    const repo = "https://github.com/demo/myflow";
+    const response = await get(new URLSearchParams({ action: "search", q: "启动后端 & port", repo_url: repo, limit: "5" }));
     assert.deepEqual(await response.json(), { status: "matched" });
     assert.equal(new URL(calls.at(-1).url).pathname, "/api/knowledge/search");
     assert.equal(new URL(calls.at(-1).url).searchParams.get("q"), "启动后端 & port");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("repo_url"), repo);
     await get("limit=5&offset=10");
     assert.equal(new URL(calls.at(-1).url).pathname, "/api/knowledge/documents");
     assert.equal(new URL(calls.at(-1).url).searchParams.get("offset"), "10");
@@ -94,7 +96,9 @@ async function checkKnowledge() {
     assert.equal(calls.length, before);
     const body = { title: "开发说明", source_ref: "docs/x.md", content: "后端监听8001" };
     await post(body);
-    assert.deepEqual(JSON.parse(calls.at(-1).init.body), body);
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body), { ...body, repo_url: "" });
+    await post({ ...body, repo_url: repo });
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body), { ...body, repo_url: repo });
     const activate = (body) => route.POST(new Request("http://localhost/api/local-knowledge?action=activate", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     }));
@@ -121,6 +125,12 @@ async function checkWorkflow() {
     const id="11111111-1111-4111-8111-111111111111";
     await route.GET(new Request(`http://localhost/api/local-workflows?run_id=${id}`));
     assert.equal(new URL(calls.at(-1).url).pathname, `/api/workflows/${id}`);
+    const beforeDiscovery=calls.length;
+    assert.equal((await route.GET(new Request("http://localhost/api/local-workflows?action=ci-jobs"))).status,400);
+    assert.equal(calls.length,beforeDiscovery);
+    await route.GET(new Request("http://localhost/api/local-workflows?action=ci-jobs&pr_url=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F1"));
+    assert.equal(new URL(calls.at(-1).url).pathname,"/api/workflows/ci-jobs");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("pr_url"),"https://github.com/o/r/pull/1");
     const post = body => route.POST(new Request("http://localhost/api/local-workflows", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}));
     const before=calls.length;
     assert.equal((await post({pr_url:"https://github.com/o/r/pull/1"})).status,400);
@@ -146,5 +156,32 @@ async function main() {
     key: "issue_url", idKey: "triage_id", sample: "https://github.com/o/r/issues/12" });
   await checkKnowledge();
   await checkWorkflow();
+  await checkRepoCode();
+}
+
+async function checkRepoCode() {
+  const backend = loadTs("src/server/java-backend.ts");
+  const route = loadTs("src/app/api/local-repo-code/route.ts", { "@/server/java-backend": backend });
+  const originalFetch = global.fetch;
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return Response.json({ success: true, data: { commit_sha: "a".repeat(40), entries: [] } });
+  };
+  try {
+    const base = "repo_url=https%3A%2F%2Fgithub.com%2Fdemo%2Frepo";
+    assert.equal((await route.GET(new Request(`http://localhost/api/local-repo-code?mode=file&${base}`))).status, 400);
+    assert.equal(calls.length, 0);
+    const listing = await route.GET(new Request(`http://localhost/api/local-repo-code?${base}&path=src`));
+    assert.equal((await listing.json()).commit_sha, "a".repeat(40));
+    assert.equal(new URL(calls.at(-1).url).pathname, "/api/repo-code/entries");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("path"), "src");
+    const file = new URLSearchParams({ mode: "file", repo_url: "https://github.com/demo/repo",
+      path: "src/App.java", commit_sha: "a".repeat(40), start_line: "121" });
+    await route.GET(new Request(`http://localhost/api/local-repo-code?${file}`));
+    assert.equal(new URL(calls.at(-1).url).pathname, "/api/repo-code/file");
+    assert.equal(new URL(calls.at(-1).url).searchParams.get("start_line"), "121");
+    console.log("Repo code proxy checks passed: pinned SHA, path and Result unwrap.");
+  } finally { global.fetch = originalFetch; }
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

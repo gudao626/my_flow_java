@@ -47,6 +47,7 @@ public class WorkflowReportVO {
         private String status;
         private double durationMs;
         private Integer errorCode;
+        private String errorKind;
         private String message;
     }
 }
