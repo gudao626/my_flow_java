@@ -40,4 +40,19 @@ class ProjectMemoryIntegrationTest {
         Assertions.assertEquals("revoked", memories.revoke(candidate.getId(), KEY).getStatus());
         Assertions.assertEquals("empty", memories.search(repo, "runner", 5).getStatus());
     }
+
+    @Test
+    void rareTermRanksAboveRepeatedCommonTermWithinRepository() {
+        String prefix = "rank" + UUID.randomUUID().toString().replace("-", "");
+        String common = prefix + "common", rare = prefix + "rare";
+        String repo = "https://github.com/demo/" + prefix;
+        var longMemory = memories.propose(repo, (common + " ").repeat(30), "manual-note-long");
+        var shortMemory = memories.propose(repo, common + " " + rare, "manual-note-short");
+        memories.approve(longMemory.getId(), KEY);
+        memories.approve(shortMemory.getId(), KEY);
+
+        var result = memories.search(repo, common + " " + rare, 5);
+        Assertions.assertEquals(2, result.getHits().size());
+        Assertions.assertEquals(shortMemory.getId(), result.getHits().get(0).getId());
+    }
 }

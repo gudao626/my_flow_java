@@ -8,6 +8,7 @@ import com.myflow.github.CiEvidenceCollector;
 import com.myflow.github.GitHubTools;
 import com.myflow.github.IssueEvidenceCollector;
 import com.myflow.github.RepoHealthCollector;
+import com.myflow.github.RepoCodeCollector;
 import com.myflow.service.IActionDraftService;
 import com.myflow.service.IKnowledgeService;
 import com.myflow.service.IProjectMemoryService;
@@ -25,6 +26,7 @@ class ToolRegistryDefinitionTest {
                         mock(IssueEvidenceCollector.class),
                         mock(IKnowledgeService.class),
                         mock(RepoHealthCollector.class),
+                        mock(RepoCodeCollector.class),
                         mock(IActionDraftService.class),
                         mock(IProjectMemoryService.class));
         Assertions.assertEquals(0, params(tools, "get_utc_time").path("required").size());

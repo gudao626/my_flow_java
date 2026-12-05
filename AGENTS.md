@@ -12,12 +12,13 @@
 - 数据持久化使用 MyBatis-Plus。JavaBean 使用 Lombok，业务接口尽量返回明确 VO，模型/GitHub 协议边界可以使用 JsonNode。
 - Java HTTP 响应统一 Result(success,errorMsg,data,total)，业务对象字段保留 snake_case；Next.js 代理统一拆出 data。
 - 避免为相同字段重复建 DTO/VO。仅属于父对象的简单子项优先用 static 内部类；完整请求、模型输出、响应报告和数据库实体仍按职责区分。
-- 已实现手工文本导入、重叠分段、MySQL 词项倒排检索与词频排序、按 source_ref 管理当前版本和 search_knowledge 聊天工具。新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。不声称已有 BM25、Embedding、向量检索、自动同步、强制答案引用校验或完整 RAG 评估。
+- 已实现手工文本导入、重叠分段、MySQL 词项倒排检索与 BM25 排序、按 (repo_url, source_ref) 管理当前版本和 search_knowledge 聊天工具。仓库 URL 来自本轮用户消息并由后端注入工具，未指定时只检索未归属资料；新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。不声称已有 Embedding、向量检索、自动同步、强制答案引用校验、用户权限隔离或完整 RAG 评估。
 - CollaborationGraph 支持可选 Issue 节点：Planner 按是否提供同仓库 Issue URL 选择 Issue → PR 或直接 PR；Issue 失败仍继续 PR，PR 失败跳过 CI；同仓库单 Job 先核验 SHA 再调用 CI 模型。Observer 必须标记 Issue 与 PR 关联未经验证，不能声称需求已实现。图支持阶段记录、部分结果和独立工作流历史；它是串行受控编排，不是自主 Planner/Observer、并行执行或完整多 Agent 平台。
 - CI Job 候选发现 GET /api/workflows/ci-jobs 只读：按 PR head SHA 查询有限 Actions runs/jobs，校验同 run、同 SHA 和查询前后 PR 版本，用户选择具体 Job 后仍走协作图的 SHA 核验。不能声称已自动发现所有检查或自动判断能否合并。
 - Repo Health 采集 GitHub 开放 Issue/PR 与默认分支 Actions 运行的有限第一页；Issues API 必须排除 PR。数据是采样而非全量，部分失败保留其余来源并标记 partial。独立 POST 保存快照，GET 只读历史；聊天工具只采集，不保存独立快照。不声称已经实现增量同步、全仓库统计或合并许可。
 - ActionDraft 仅支持开放 Issue 评论。聊天工具只能保存 pending 草稿，不能调用 confirm。确认需本地独立 ACTION_APPROVAL_KEY 与 GitHub Token；数据库原子领取 pending 后最多发送一次写请求，网络/响应未知时标记 unknown 并禁止自动重试。状态不是完整审计事件，尚无多用户身份与权限体系；不要声称已实现全部 DevFlow 写操作。
 - ProjectMemory 候选按规范化 GitHub 仓库链接隔离；只有人工批准后才进入独立 MySQL 词项索引。Agent 工具可提议和按仓库检索，但不能批准或撤销。检索结果是历史经验，不是实时事实；尚无自动摘要压缩、Embedding 或过期治理。
 - ChatGraph 通过 MemoryContextAssembler 只在最新用户消息中明确出现唯一 GitHub 仓库时预加载已批准记忆；最多 3 条，每条有限截断，执行摘要只记录状态和记忆 ID。多个仓库不自动选择；记忆是低信任历史数据，实时事实仍需 GitHub 核验。检索失败不阻断聊天，不能声称已有精确 Token 预算。
+- RepoCodeCollector 通过固定 GitHub API 只读按提交 SHA 浏览目录和文本文件；Agent 的 list_repo_code/read_repo_code 只允许读取本轮用户问题中的唯一仓库。目录最多 100 项、文件最多 64 KiB、单页 60 行/每行 240 字符；返回行链接与截断提示。不声称整仓库搜索、自动同步、执行代码或安全隔离完整实现。
 - ContextBudgeter 在 ChatGraph 两个模型调用入口控制 messages JSON 的 32000 字符上限；先移除最早会话历史，再显式截断过长工具正文，仍超限返回 422。统计写入执行摘要。它不计工具 schema、输出预留或供应商 Tokenizer，不能声称解决真实上下文长度限制。
 - WeeklyReportServiceImpl 仅按仓库与 UTC 周汇总本地保存的五类报告，最多 30 条，模型条目必须引用真实来源 ID；草稿保存失败仍返回可下载结果，用户提供 ACTION_APPROVAL_KEY 显式确认后才导入本地知识库。WeeklyScheduleService 在配置仓库后周一定时生成上一完整 UTC 周草稿，MySQL 复合主键原子抢占防重复，失败/不确定不自动重试；没有全量 GitHub 同步、跨周补偿、编辑审阅或账号级发布权限。

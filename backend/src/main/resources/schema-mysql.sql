@@ -21,10 +21,10 @@ CREATE TABLE IF NOT EXISTS issue_triages (
   INDEX idx_issue_triages_source (source_url(191))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS knowledge_documents (
-  id VARCHAR(128) PRIMARY KEY,title VARCHAR(200) NOT NULL,source_ref VARCHAR(300) NOT NULL,
+  id VARCHAR(128) PRIMARY KEY,title VARCHAR(200) NOT NULL,repo_url VARCHAR(300) NOT NULL DEFAULT '',source_ref VARCHAR(300) NOT NULL,
   content_hash VARCHAR(64) NOT NULL,content LONGTEXT NOT NULL,created_at VARCHAR(40) NOT NULL,
   chunk_count INT NOT NULL,seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
-  INDEX idx_knowledge_source (source_ref)
+  INDEX idx_knowledge_repo_source (repo_url,source_ref)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id VARCHAR(128) PRIMARY KEY,document_id VARCHAR(128) NOT NULL,chunk_index INT NOT NULL,
@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS knowledge_terms (
   PRIMARY KEY (term,chunk_id),INDEX idx_knowledge_term_chunk (chunk_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS knowledge_sources (
-  source_ref VARCHAR(300) PRIMARY KEY,active_document_id VARCHAR(128) NOT NULL
+  repo_url VARCHAR(300) NOT NULL DEFAULT '',source_ref VARCHAR(300) NOT NULL,
+  active_document_id VARCHAR(128) NOT NULL,PRIMARY KEY(repo_url,source_ref)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS workflow_runs (
   id VARCHAR(128) PRIMARY KEY,source_url VARCHAR(1000) NOT NULL,status VARCHAR(100) NOT NULL,

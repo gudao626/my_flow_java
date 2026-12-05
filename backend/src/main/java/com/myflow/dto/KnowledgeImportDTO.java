@@ -14,6 +14,11 @@ public class KnowledgeImportDTO {
     @Size(max = 200)
     private String title;
 
+    // 空值代表旧版未归属仓库资料；新项目文档建议填写 GitHub 仓库主页。
+    @Size(max = 300)
+    @JsonProperty("repo_url")
+    private String repoUrl;
+
     @NotBlank
     @Size(max = 300)
     @JsonProperty("source_ref")

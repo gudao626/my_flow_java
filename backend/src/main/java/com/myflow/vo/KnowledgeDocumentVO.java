@@ -11,6 +11,7 @@ import lombok.Data;
 public class KnowledgeDocumentVO {
     private String documentId;
     private String title;
+    private String repoUrl;
     private String sourceRef;
     private String contentHash;
     private String createdAt;

@@ -12,6 +12,7 @@ public class KnowledgeDocument {
     private String id;
 
     private String title;
+    private String repoUrl;
     private String sourceRef;
     private String contentHash;
     private String content;

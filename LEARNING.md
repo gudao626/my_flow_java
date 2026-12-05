@@ -1,4 +1,4 @@
-# 按黑马点评分层方式读懂 MyFlow Java
+# 读懂 MyFlow Java
 
 现在先读一条完整业务链，不要从所有工具函数逐行开始背。建议按本文顺序，每读一节就在 VS Code 中定位对应类。
 
@@ -541,7 +541,7 @@ POST /api/knowledge/documents
 页面检索（固定流程，不调用模型）
 GET /api/knowledge/search?q=启动后端
   → KnowledgeText.terms → 生成安全 MATCH 表达式
-  → KnowledgeChunkMapper.search → MySQL 词项倒排表 + 词频排序 → 带来源的片段
+  → KnowledgeChunkMapper.search → MySQL 词项倒排表 + BM25 排序 → 带来源的片段
 
 聊天问答（进入现有 Graph）
 POST /api/chat
@@ -574,7 +574,7 @@ CHUNK_SIZE=1200、OVERLAP=200，单位是 Java UTF-16 字符；边界会避开�
 |---|---|---|
 | knowledge_documents | 标题、来源、版本哈希、完整脱敏正文、片段数 | 文档详情与版本定位 |
 | knowledge_chunks | 分段原文和行号 | 命中后返回可核对证据 |
-| knowledge_terms | 词项、片段 ID、出现次数 | MySQL 倒排索引和词频排序 |
+| knowledge_terms | 词项、片段 ID、出现次数 | MySQL 倒排索引与 BM25 计算输入 |
 
 三张都是 MySQL 普通表。`knowledge_terms` 的 `(term, chunk_id)` 是主键；查询先按词命中片段，再连接文档和当前版本指针，并不是用 SQL LIKE 扫描所有文档。KnowledgeDocument.Chunk 是静态子实体，两个 Mapper 分别负责文档和片段/索引。
 
@@ -588,7 +588,7 @@ importDocument 上的 @Transactional 保证全部提交或全部回滚。索引�
 
 SQL 的 `IN` 列表由 MyBatis `<foreach>` 生成，每个词使用 `#{term}` 参数绑定；用户输入不会直接拼成 SQL 语法。
 
-当前只累加查询词在片段中的出现次数，`rank=1/(1+总词频)`，越小越靠前；它没有 BM25 的逆文档频率或长度归一化，也不是回答正确率或置信度。
+当前在一次 MySQL 查询中计算 BM25：只把生效文档的片段纳入语料，计算语料片段数 N、每个片段的词数 dl、平均长度 avgdl 和查询词的文档频率 df；结合索引中的词频 tf 得到分数。接口返回 `rank=-BM25`，越小越靠前；它不是回答正确率或置信度。查询时现算这些统计量，适合当前小规模本地知识库，语料显著变大后需要评估延迟并考虑维护统计表。
 
 ### 17.7 返回的证据如何定位
 
@@ -607,9 +607,11 @@ search 的 status=empty 表示词法未命中，不代表知识库一定没有�
 5. 阅读练习：为什么导入文档要使用事务，而 PR/CI 调用模型时不应开启长数据库事务？
 6. 小修改练习：把 OVERLAP 从 200 改为 100，在修改来源标签后重新导入较长的文档，观察片段边界。不要假定修改参数会自动重建旧索引；当前重复导入复用原记录，尚未实现重建任务。
 
-面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 MySQL 词项倒排检索，将证据查询封装成 LangGraph4j 工具，支持带来源的检索增强问答；通过事务保证文档、片段和索引的一致性。当前仅按词频排序，向量检索、检索评估和强制答案引用校验仍是后续改进项。
+面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 MySQL 词项倒排检索，在当前生效版本语料上计算 BM25，并将证据查询封装成 LangGraph4j 工具；通过事务保证文档、片段和索引的一致性。向量检索、检索评估和强制答案引用校验仍是后续改进项。
 
 ## 18. 知识库生效版本：避免把旧说明当成当前事实
+
+本节记录当时按 `source_ref` 管理版本的实现过程；当前代码已在第 31 节升级为 `(repo_url, source_ref)`，以下旧 SQL 片段用于理解版本指针演进，不是现行 SQL。
 
 ### 18.1 先理解问题
 
@@ -1008,6 +1010,8 @@ Agent 可能根据用户请求拟一条 Issue 评论，但模型输出或仓库�
 
 ## 25. 可审核的项目长期记忆
 
+本节“现有知识库未按仓库隔离”描述的是当时的设计背景；第 31 节已为知识库补上仓库检索范围。项目记忆的候选审批流程与知识文档导入仍是两条独立链路。
+
 ### 25.1 为什么单独做记忆表
 
 现有 `search_knowledge` 检索手工导入文档，但没有强制按 GitHub 仓库隔离。将模型总结直接导入知识库，会使未经确认的结论参与检索，还可能把 A 仓库的经验带到 B 仓库。因此单独使用 `project_memories` 与 `project_memory_terms` MySQL 倒排表，状态为 `pending → approved → revoked`。只有 approved 行进入索引，检索 SQL 再同时要求 `repo_url` 相同。
@@ -1197,7 +1201,7 @@ Spring @Scheduled / 人工带密钥触发
 
 ### 30.3 检索为什么不用 MySQL 的默认全文索引
 
-项目已有固定中文双字词和英文分词规则。MySQL 默认全文分词规则不等价于这套规则，因此这里用明确的倒排表保留原查询行为：`(term, chunk_id, frequency)` 或 `(term, memory_id, frequency)`。导入片段、批准/撤销记忆时，正文与词项在同一事务写入或删除。查询用参数绑定的词项列表，先在倒排表定位 ID，再连接原文及当前版本/仓库范围。排序只累加命中词的出现次数，**不叫 BM25，也不等于语义检索**。未来若接入 Embedding、向量库或混合检索，需要另行实现并评估。
+项目已有固定中文双字词和英文分词规则。这里用明确的 MySQL 倒排表保存 `(term, chunk_id, frequency)` 或 `(term, memory_id, frequency)`。导入片段、批准/撤销记忆时，正文与词项在同一事务写入或删除。查询用参数绑定的词项列表，先在倒排表定位 ID，再按当前版本或仓库范围统计语料并计算 BM25；查询时计算，分数不单独存表。它仍是关键词检索，**不等于语义检索**。未来若接入 Embedding、向量库或混合检索，需要另行实现并评估。
 
 ### 30.4 MySQL 与 SQLite 的一个实际差异
 
@@ -1205,4 +1209,76 @@ Spring @Scheduled / 人工带密钥触发
 
 ### 30.5 练习：只阅读和操作接口
 
-启动 MySQL 和后端后，在 Swagger 的 `/api/knowledge/search` 输入已有文档的英文关键词，观察 `engine=mysql_term_index`、`terms`、`hits` 与 `rank`；再打开 `KnowledgeChunkMapper.search`，沿 `knowledge_terms → knowledge_chunks → knowledge_documents → knowledge_sources` 逐步解释每次 JOIN 的作用。最后想一想：为什么迁移器在目标库已有数据时直接停止，而不是使用 `INSERT IGNORE` 跳过重复行？
+启动 MySQL 和后端后，在 Swagger 的 `/api/knowledge/search` 输入已有文档的英文关键词，观察 `engine=mysql_term_bm25`、`terms`、`hits` 与负数 `rank`；再打开 `KnowledgeChunkMapper.search`，沿 `knowledge_terms → knowledge_chunks → knowledge_documents → knowledge_sources` 逐步解释每次 JOIN 的作用。最后想一想：为什么迁移器在目标库已有数据时直接停止，而不是使用 `INSERT IGNORE` 跳过重复行？
+
+## 31. 仓库级知识检索：让 Agent 只拿当前项目的文档
+
+### 31.1 为什么需要范围
+
+同一套本地知识库可能导入 A 仓库的部署说明和 B 仓库的部署说明。原来的搜索仅按 `source_ref` 管理版本，两个项目若用了相同标签就可能相互覆盖，聊天也可能把 B 的说明当成 A 的证据。本步骤把 GitHub 仓库主页规范化为 `repo_url`；空字符串表示未归属资料。**它是检索范围，不是登录权限或租户安全边界。**
+
+### 31.2 从导入到索引
+
+`KnowledgeController` 接收可选 `repo_url`，`KnowledgeServiceImpl.importDocument` 用 `GitHubRepoScope.optional` 校验并规范化为小写主页 URL。文档 ID 在仓库、标题、来源、正文相同的情况下稳定；旧的未归属文档保留原 ID 计算方式，避免升级后重复导入生成另一条。文档写入 `knowledge_documents.repo_url`，片段与词频仍写入 `knowledge_chunks` 和 `knowledge_terms`。版本指针现在使用 `(repo_url, source_ref)` 复合主键，同一个 `docs/deploy.md` 在两个仓库各有自己的当前版本。`WeeklyReportServiceImpl.publish` 在用户确认周报后，把报告的仓库 URL 一起传给知识导入，周报进入相应范围。
+
+旧 MySQL 库启动时，`MybatisConfig` 先执行幂等建表，再检查旧表是否缺少 `repo_url` 列和索引；缺少才补充，旧行默认归入空范围。旧 `knowledge_sources` 单列主键升级为复合主键，原有当前文档指针保留。MySQL DDL 不具备普通业务事务的整体回滚语义，因此升级逐项检查元数据，可在中断后重启继续。旧资料不会自动猜测所属仓库；若要归属某仓库，需填写 URL 重新导入。
+
+### 31.3 检索和 Agent 调用链
+
+```text
+前端 /knowledge 输入仓库 URL 与关键词
+  → Next.js /api/local-knowledge 代理
+  → GET /api/knowledge/search?repo_url=...&q=...
+  → KnowledgeServiceImpl.search 规范化范围、切词
+  → KnowledgeChunkMapper.search
+  → 只取同仓库且当前生效的片段，再在这个语料中算 BM25
+  → 返回片段、行号、引用 ID、仓库 URL
+```
+
+聊天的路径是 `ChatGraph → MemoryContextAssembler` 从**本轮用户消息**提取唯一仓库 URL → 放入图状态 `memory_repo_url` → `runTools` 调 `ToolRegistry.execute(call, repoUrl)` → `search_knowledge` 调 Service。工具 schema 只给模型 `query`，不给模型 `repo_url`；范围由后端注入，防止模型在工具参数里自行选择另一仓库。没有唯一仓库 URL 时只查未归属资料。若本轮同时提到两个仓库，就不猜测其中一个；后续轮次没有 URL 时也不沿用上轮范围。
+
+SQL 先用 `knowledge_documents.repo_url` 和 `(repo_url, source_ref)` 当前版本指针圈定 `active_chunks`，之后才统计片段长度、语料总数 `N` 和词项文档频率 `df`。这意味着 BM25 分数只在本仓库语料内有比较意义；不能把两个仓库的分数直接比较。索引表保留所有片段的词频，但历史版本和其他仓库不会参加当前这次评分。
+
+### 31.4 面试时如何解释边界
+
+这是本地单用户开发工具。列表和文档详情仍可看到所有仓库文档；`repo_url` 用于检索准确性，不能阻止有 API 访问权限的人查看别的仓库。GitHub URL 也只作格式校验，没有验证用户是否拥有仓库。当前使用关键词 BM25，无法理解纯语义近义词；答案中的引用没有程序级事实核验。跨多个仓库的联合检索与会话级仓库绑定尚未实现。
+
+### 31.5 小练习（阅读和页面操作）
+
+在 `/knowledge` 中分别用两个不同的 GitHub 仓库主页导入相同 `source_ref`，正文分别写独有的英文词（例如 `alphaworkflow` 和 `betaworkflow`）。保持标签相同，观察列表中两份文档都为当前版本；选择 A 仓库搜索 `alphaworkflow` 应命中，切到 B 仓库搜索同一个词应为空。然后阅读 `KnowledgeChunkMapper.search` 的 `active_chunks` CTE，指出仓库过滤发生在计算 `term_df` **之前**还是之后，并解释这对 BM25 的影响。无需编写测试。
+
+## 32. 仓库代码证据：在固定提交上读文件
+
+### 32.1 为什么要给 Agent 代码证据工具
+
+知识库只能回答已经手工导入的文档问题，PR 的有限 patch 只能看到改动片段。用户问“这个类目前怎么实现”时，Agent 还需要直接读取仓库中的代码。此步骤增加 GitHub 只读代码入口，同时保留行号、提交 SHA 和来源链接，让回答可核对。它**不是**整仓库同步、代码搜索索引或执行代码的 Workspace。
+
+### 32.2 两次调用如何保证同一版本
+
+```text
+用户：解释 https://github.com/owner/repo 中 src/.../App.java 的实现
+  → ChatGraph 提取本轮唯一仓库 URL，放入 memory_repo_url
+  → list_repo_code(repo_url, path="", commit_sha="")
+  → RepoCodeCollector 读仓库元数据和默认分支，再取得当前 commit_sha
+  → GitHub Contents API 用 ?ref=commit_sha 列目录
+  → read_repo_code(repo_url, path="src/.../App.java", commit_sha=上一步返回值, start_line="1")
+  → 同一 commit_sha 读取文件，返回行号与 blob/SHA/路径#L1-L60 来源链接
+  → 模型依据有限片段作答
+```
+
+第一次请求把可变的默认分支转换为不可变的提交 SHA；后续目录和文件请求显式传同一个 SHA。即使有人在两次请求之间推送了新提交，后一步仍读取旧提交。只传分支名会发生版本漂移。`ToolRegistry` 还比较工具参数的 `repo_url` 与本轮问题提取出的唯一仓库；模型不能利用服务器的 GitHub Token 改查另一个仓库。本轮没有明确仓库 URL 时，代码工具拒绝执行。
+
+若问题针对某条 PR，则应先用 PR 工具取得并核对其 `head_sha`，将它作为代码工具的 `commit_sha`；留空时解析的是**默认分支**，不能据此断言 PR 来源分支的代码。即使都使用同一个 SHA，也只保证所读文件版本一致，不证明文件内容支持模型的结论。
+
+### 32.3 关键代码与边界
+
+- `RepoCodeCollector.list` 只列单层目录，最多 100 项且路径总长最多 12000 字符；`read` 只接收 40 位提交 SHA，最多读取 64 KiB UTF-8 普通文件，每次返回 60 行、每行至多 240 字符。这个上限让单次工具回复更容易留在 ChatGraph 的 32000 字符消息预算内；目录项或正文被截断时返回 `truncated`，文件另给 `next_line` 供继续读取。
+- 路径按段编码后拼入固定的 `api.github.com` API；拒绝 `..`、空段和反斜杠。后端核对 GitHub 返回的路径与请求路径一致；不按普通文件读取 symlink/submodule。代码文本经过基础脱敏，但不能保证识别所有秘密，且永远作为低信任数据处理。
+- `RepoCodeController` 的 GET 接口和 `/repo-code` 页面复用同一采集器。页面只手动浏览，不调用模型、不保存代码；Agent 通过 `ToolRegistry` 调工具。读取不新增数据库表。
+- 这套工具只遍历已知路径。单层目录截断可能漏掉后续条目；没有全仓库全文搜索、权限登录、增量同步和仓库本地执行能力。GitHub 返回 403、404 或网络失败时，不能推断代码不存在。
+
+### 32.4 小练习（只阅读与操作页面）
+
+重启后端和前端，打开 `/repo-code`，输入你自己的 `https://github.com/gudao626/my_flow_java`，进入 `backend/src/main/java/com/myflow/agent`，打开 `ChatGraph.java`。记录页面显示的 `commit_sha`，点击“在 GitHub 核对”，确认地址含 `/blob/这个 SHA/` 和行号。然后回答：如果你此刻向 main 推送新代码，已打开页面的“继续读取”会读新版本还是旧版本？从 `RepoCodeCollector.read` 中找到依据。无需编写测试。
+
+面试表达：我为 Agent 增加了固定提交的 GitHub 代码证据工具，先解析默认分支到 commit SHA，再让目录和文件读取都按同一 SHA 请求；限制文件大小、行数和路径，返回可追溯行链接，并从本轮用户问题注入仓库范围，防止工具参数跨仓库读取。当前是按路径浏览，尚无代码全文索引或自动关联 PR 风险的能力。

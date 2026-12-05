@@ -36,13 +36,15 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
                         .replace('\r', '\n');
         var document = new KnowledgeDocument();
         document.setTitle(TextSanitizer.redact(request.getTitle(), config).strip());
+        document.setRepoUrl(GitHubRepoScope.optional(request.getRepoUrl()));
         document.setSourceRef(TextSanitizer.redact(request.getSourceRef(), config).strip());
         if (content.isBlank() || document.getTitle().isBlank() || document.getSourceRef().isBlank())
             throw new BusinessException(422, "脱敏后的标题、来源和正文不能为空。");
         document.setContent(content);
         document.setContentHash(hash(content));
         // 相同标题、来源和脱敏文本得到相同 ID，重复导入不重复分段或建立索引。
-        String identity = document.getTitle() + "\0" + document.getSourceRef() + "\0" + content;
+        String identity = (document.getRepoUrl().isEmpty() ? "" : document.getRepoUrl() + "\0")
+                + document.getTitle() + "\0" + document.getSourceRef() + "\0" + content;
         document.setId(
                 UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         document.setCreatedAt(Instant.now().toString());
@@ -98,15 +100,23 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
     @Override
     @Transactional(readOnly = true)
     public KnowledgeSearchVO search(String query, int limit) {
+        return search(query, limit, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public KnowledgeSearchVO search(String query, int limit, String repoUrl) {
         if (query == null || query.isBlank() || query.length() > 500 || limit < 1 || limit > 10)
             throw new BusinessException(422, "检索词须为 1～500 字符，limit 须为 1～10。");
         // 查询去重并限制词数；索引保留每个词的出现次数用于排序。
         var terms = KnowledgeText.terms(query).stream().distinct().limit(16).toList();
         if (terms.isEmpty()) throw new BusinessException(422, "检索词需包含中文、英文或数字。");
+        String scope = GitHubRepoScope.optional(repoUrl);
         var result = new KnowledgeSearchVO();
         result.setQuery(query.strip());
+        result.setRepoUrl(scope);
         result.setTerms(terms);
-        result.setHits(terms.isEmpty() ? List.of() : chunks.search(terms, limit));
+        result.setHits(chunks.search(scope, terms, limit));
         result.setStatus(result.getHits().isEmpty() ? "empty" : "matched");
         for (var hit : result.getHits())
             hit.setCitationId("K:" + hit.getDocumentId() + ":" + hit.getChunkIndex());
@@ -117,6 +127,7 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
         var result = new KnowledgeDocumentVO();
         result.setDocumentId(row.getId());
         result.setTitle(row.getTitle());
+        result.setRepoUrl(row.getRepoUrl());
         result.setSourceRef(row.getSourceRef());
         result.setContentHash(row.getContentHash());
         result.setCreatedAt(row.getCreatedAt());

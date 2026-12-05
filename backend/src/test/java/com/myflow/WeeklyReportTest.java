@@ -91,6 +91,7 @@ class WeeklyReportTest {
                 reports.publish(draft.getReportId(), "weekly-test-approval-key")
                         .getKnowledgeDocumentId());
         var document = knowledge.getDocument(UUID.fromString(published.getKnowledgeDocumentId()));
+        Assertions.assertEquals(request.getRepoUrl(), document.getRepoUrl());
         Assertions.assertTrue(document.getContent().contains(source));
         Assertions.assertTrue(document.isActive());
         verify(model, times(1)).complete(any(), isNull(), eq(false));

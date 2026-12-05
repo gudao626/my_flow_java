@@ -37,6 +37,7 @@ cd D:\Codex_code\myflowJava
 - http://localhost:3000/knowledge ：手工文档导入、片段检索、文档详情。
 - http://localhost:3000/workflows ：可选 Issue × PR × CI 协作图、阶段记录和历史。
 - http://localhost:3000/repo-health ：仓库健康有限快照、历史与下载。
+- http://localhost:3000/repo-code ：固定提交的 GitHub 目录和源码行号浏览。
 - http://localhost:3000/action-drafts ：Issue 评论草稿、人工确认与状态回看。
 - http://localhost:3000/project-memories ：仓库级记忆候选、审批、撤销和检索。
 - http://localhost:3000/weekly-reports ：研发周报草稿、历史、下载与人工确认后写入知识库。
@@ -73,7 +74,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 - 聊天消息字符预算：每次模型调用前把 messages JSON 控制在 32000 字符以内；超限先丢最旧的会话历史轮次，再将过长工具正文替换为带显式缺失警告的预览，仍超限就本地返回 422。执行摘要展示丢弃和截断数量。此值不是精确 Token 预算，不含工具定义和回复预留，模型供应商仍可能因真实上下文限制拒绝请求。
 - 研发周报草稿：按仓库和 UTC 周读取本地已保存的五类报告，最多选 30 条；模型生成进展、风险和下一步，每条必须引用真实来源 ID。支持手动生成和配置仓库后的后台定时生成、状态回看、JSON 下载。自动任务只生成待审核草稿；使用 `ACTION_APPROVAL_KEY` 人工确认后才写入本地知识库。它不代表 GitHub 一周的完整活动。
 - Issue × PR × CI 受控协作图：固定 Planner、可选 Issue 分诊节点、PR 分析节点、CI 分析节点、规则 Observer；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
-- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排检索、中文双字词与英文分词、来源/行号/引用 ID；聊天通过 search_knowledge 使用证据。
+- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排与 BM25、按仓库管理当前版本、来源/行号/引用 ID；聊天通过 search_knowledge 使用当前仓库范围的证据。
+- 仓库代码证据：按默认分支当前提交列目录，再用同一 SHA 读取单个 UTF-8 文件的有限行；聊天可调用 `list_repo_code` 和 `read_repo_code`，必须在本轮问题里明确仓库 URL。返回可核对的 GitHub 文件行链接，不克隆仓库、不执行代码。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
 - 单个 GitHub Actions Job 的日志诊断：有界下载、基础脱敏、错误片段提取、带引用的根因假设与处理建议；报告落库、分页历史、按 Job 筛选和 JSON 下载。
 
@@ -102,7 +104,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | 自动周报与沉淀 | 手动/配置后定时生成有来源的草稿、调度记录与人工确认后写入知识库已实现 | 真实活动增量同步、跨周补偿、编辑审阅与重复来源消歧 |
 | 安全草稿机制 | Issue 评论草稿、人工确认与状态流转已实现 | 完整审计事件、更多写操作类型、账号级权限与人工核对流程 |
 
-还要补齐仓库隔离的混合检索、Workspace 代码证据、SSE 进度、MCP/Skill 扩展与 Agent 评测。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前准备期优先把可验证的端到端闭环和关键 Agent 可靠性做好，再逐项扩展。
+还要补齐向量与关键词混合检索、Workspace 代码证据、SSE 进度、MCP/Skill 扩展与 Agent 评测。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前准备期优先把可验证的端到端闭环和关键 Agent 可靠性做好，再逐项扩展。
 
 ## 接口
 
@@ -123,7 +125,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | POST /api/issues/triages | issue_url；生成并尝试保存 Issue 分诊报告 |
 | GET /api/issues/triages | limit、offset、可选 issue_url；只读分诊历史 |
 | GET /api/issues/triages/{id} | 按 triage_id 读取完整分诊报告 |
-| POST /api/knowledge/documents | title、source_ref、content；导入手工提供的文本 |
+| POST /api/knowledge/documents | title、source_ref、content、可选 repo_url；导入手工提供的文本 |
 | GET /api/knowledge/documents | limit、offset；文档元数据分页 |
 | GET /api/knowledge/documents/{id} | 文档详情与脱敏正文 |
 | POST /api/knowledge/documents/{id}/activate | 将指定历史文档设为同一来源的当前检索版本 |
@@ -135,6 +137,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | POST /api/repo-health | repo_url；采集有限仓库健康快照并尝试保存 |
 | GET /api/repo-health | limit、offset；只读快照历史 |
 | GET /api/repo-health/{id} | 只读单次快照详情 |
+| GET /api/repo-code/entries | repo_url、path、可选 commit_sha；列出该提交的目录项 |
+| GET /api/repo-code/file | repo_url、path、commit_sha、start_line；读取有限源码行 |
 | POST /api/action-drafts | issue_url、body；仅保存本地待确认评论草稿 |
 | GET /api/action-drafts | limit、offset；只读草稿历史 |
 | GET /api/action-drafts/{id} | 草稿状态与原文 |
@@ -185,7 +189,7 @@ cd backend
 测试使用模拟模型和 GitHub 响应，不需要真实密钥或额度。已提供 Java CI。
 开发者可使用标准 Maven 3.6.3+ 构建，不必依赖 PowerShell 脚本：`mvn -f backend/pom.xml verify`。
 
-当前验证：107 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转、记忆审批与仓库隔离、聊天预加载和故障降级均有模拟验证，消息字符预算覆盖历史删除、工具截断及本地超限拒绝，周报覆盖仓库边界、来源引用、知识库写入、UTC 周边界、调度防重复与失败记录。GitHub/模型响应使用模拟数据，数据库与图执行使用真实实现。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库等代理。
+当前验证：116 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转、记忆审批与仓库隔离、聊天预加载和故障降级均有模拟验证，消息字符预算覆盖历史删除、工具截断及本地超限拒绝，周报覆盖仓库边界、来源引用、知识库写入、UTC 周边界、调度防重复与失败记录。知识库覆盖同来源在两个仓库分别管理版本及聊天工具的后端范围注入；代码工具覆盖提交固定、带行号读取、分页、路径校验、文件大小和跨仓库拒绝。GitHub/模型响应在 Java 检查中使用模拟数据，数据库与图执行使用真实实现；现有 MySQL 库升级后 3 份旧文档保留、未归属范围搜索命中。当前执行环境无法连接 `api.github.com:443`，本次新增代码工具尚未完成真实 GitHub 网络联调。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库及代码浏览代理。
 未调用真实模型和 GitHub 做付费/在线业务验收；第一次业务验收请从工作台时间工具开始。
 
 ## CI 日志诊断使用
@@ -242,15 +246,21 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 页面：http://localhost:3000/knowledge 。重启后端自动创建 MySQL 文档表、片段表和词项索引表。
 选择 `docs/knowledge-demo.md`（UTF-8）导入，或粘贴 title、source_ref、content。正文上限 60000 字符，基础脱敏、统一换行后每 1200 个 Java 字符分段，相邻片段约重叠 200 字符。
 
-相同标题、来源标签和正文会复用原文档，修改正文会生成新版本。每个 source_ref 只指向一个当前文档；新文档导入成功后设为当前，重复导入已有记录不切换版本。旧版本仍可查看，在页面点击“设为当前”可切回，默认搜索和聊天工具只返回当前版本。
+导入时可填写 GitHub 仓库主页 `repo_url`。相同仓库、标题、来源标签和正文会复用原文档，修改正文会生成新版本；每组 `(repo_url, source_ref)` 只指向一个当前文档。不同仓库可使用相同 `source_ref`，版本互不影响。新文档导入成功后设为当前，重复导入已有记录不切换版本。旧版本仍可查看，在页面点击“设为当前”可切回。
 
-来源标签采用精确字符串分组，项目不同请使用 my_flow_java/docs/dev.md、other_repo/docs/dev.md 等不同标签。标签不是经过验证的文件路径，后端不主动读取对应路径或 URL。文档、片段、索引和当前指针在同一事务中提交，导入失败时旧版继续生效。
+来源标签采用精确字符串分组，仓库范围由 `repo_url` 明确指定；标签不是经过验证的文件路径，后端不主动读取对应路径或 URL。未填仓库时归入“未归属资料”范围，原有文档也保留在该范围。旧文档若要归属某仓库，需在页面填写仓库主页重新导入。文档、片段、索引和当前指针在同一事务中提交，导入失败时旧版继续生效。
 
 升级后自动为缺少指针的来源选择最后插入的一版；以后重启不会覆盖手工选择。切换只影响之后执行的检索，不改写已返回的片段或聊天回答。同一来源并发切换按最后成功提交的操作生效，当前没有乐观锁冲突提示。
 
-检索“启动后端”“report_saved”等关键词，查看原文、行号、SHA-256 和引用 ID。页面检索不调用模型；在聊天工作台要求“先调用 search_knowledge 检索 report_saved，再依据文档回答并注明引用 ID 和行号”，才能体验检索增强回答。
+检索“启动后端”“report_saved”等关键词，查看原文、行号、SHA-256 和引用 ID。页面检索只查所填仓库范围，留空只查未归属资料；不调用模型。聊天工作台在**本轮消息**写出唯一的 GitHub 仓库 URL 后，后端才把 `search_knowledge` 限定到该仓库；模型不能自行指定范围。已确认发布的周报会进入对应仓库范围。
 
-当前是 MySQL 词项倒排检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合；按命中词频总和排序，`rank=1/(1+总词频)`，越小越靠前。它不是 BM25 或置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。只索引正文；历史版本词项保留，但查询只返回当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18 节。
+当前是 MySQL 词项倒排检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合；检索时只在所选仓库的当前版本片段上统计词频、文档频率和长度并计算 BM25。接口保留 `rank=-BM25`，越小越靠前，页面显示正的 BM25 分数；它不是置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。只索引正文；历史版本词项保留，但查询只返回当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18、31 节。
+
+## 仓库代码证据使用
+
+打开 http://localhost:3000/repo-code ，填 GitHub 仓库主页，点击“读取默认分支目录”，再逐层进入目录和文件。页面展示固定的 `commit_sha`、带行号的文件片段和可核对的 GitHub 链接。目录仅列一层最多 100 项且路径总长最多 12000 字符；文件最多 64 KiB、每次 60 行、每行 240 字符。`truncated` 表示本次没有展示完整内容。页面不会调用模型，也不会将代码保存到 MySQL。
+
+聊天工作台本轮消息必须明确写出唯一仓库 URL，Agent 才能使用 `list_repo_code` / `read_repo_code`。首次目录请求可以让后端从默认分支取得提交 SHA，之后应复用这个 SHA。分析 PR 时应使用 PR 的 `head_sha`，默认分支代码不能直接当作 PR 来源分支的证据。GitHub 权限或请求失败不等于文件不存在。实现细节和练习见 LEARNING.md 第 32 节。
 
 ## Issue × PR × CI 协作图使用
 

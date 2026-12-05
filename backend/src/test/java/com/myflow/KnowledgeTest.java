@@ -57,6 +57,47 @@ class KnowledgeTest {
     }
 
     @Test
+    void rareTermAndShorterChunkBeatRepeatedCommonTerm() {
+        String prefix = "rank" + UUID.randomUUID().toString().replace("-", "");
+        String common = prefix + "common", rare = prefix + "rare";
+        var longRequest = request((common + " ").repeat(30));
+        longRequest.setSourceRef("rank-long-" + prefix);
+        var longDocument = knowledge.importDocument(longRequest);
+        var shortRequest = request(common + " " + rare);
+        shortRequest.setSourceRef("rank-short-" + prefix);
+        var shortDocument = knowledge.importDocument(shortRequest);
+
+        var result = knowledge.search(common + " " + rare, 10);
+        Assertions.assertEquals("mysql_term_bm25", result.getEngine());
+        Assertions.assertEquals(shortDocument.getDocumentId(), result.getHits().get(0).getDocumentId());
+        Assertions.assertTrue(result.getHits().get(0).getRank() < 0);
+        Assertions.assertTrue(result.getHits().stream()
+                .anyMatch(hit -> hit.getDocumentId().equals(longDocument.getDocumentId())));
+    }
+
+    @Test
+    void sameSourceInTwoRepositoriesKeepsIndependentVersionsAndSearch() {
+        String term = "scope" + UUID.randomUUID().toString().replace("-", "");
+        var first = request(term + " repository alpha");
+        first.setSourceRef("docs/shared.md");
+        first.setRepoUrl("https://github.com/Owner/Alpha/");
+        var alpha = knowledge.importDocument(first);
+        var second = request(term + " repository beta");
+        second.setSourceRef(first.getSourceRef());
+        second.setRepoUrl("https://github.com/owner/beta");
+        var beta = knowledge.importDocument(second);
+
+        Assertions.assertTrue(alpha.isActive());
+        Assertions.assertTrue(beta.isActive());
+        Assertions.assertEquals("https://github.com/owner/alpha", alpha.getRepoUrl());
+        Assertions.assertEquals(alpha.getDocumentId(), knowledge.search(term, 5, first.getRepoUrl())
+                .getHits().get(0).getDocumentId());
+        Assertions.assertEquals(beta.getDocumentId(), knowledge.search(term, 5, second.getRepoUrl())
+                .getHits().get(0).getDocumentId());
+        Assertions.assertEquals("empty", knowledge.search(term, 5).getStatus());
+    }
+
+    @Test
     void duplicateImportReusesDocumentButChangedContentCreatesVersion() {
         var request = request("versionalpha");
         var first = knowledge.importDocument(request);

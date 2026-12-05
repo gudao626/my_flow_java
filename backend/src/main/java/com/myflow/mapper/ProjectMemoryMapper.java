@@ -40,10 +40,31 @@ public interface ProjectMemoryMapper extends BaseMapper<ProjectMemory> {
     @Select(
             """
 <script>
+WITH active_memories AS (
+  SELECT id FROM project_memories WHERE repo_url=#{repoUrl} AND status='approved'
+), lengths AS (
+  SELECT am.id AS memory_id,COALESCE(SUM(t.frequency),0) AS dl
+  FROM active_memories am LEFT JOIN project_memory_terms t ON t.memory_id=am.id
+  GROUP BY am.id
+), corpus AS (
+  SELECT COUNT(*) AS n,AVG(dl) AS avgdl FROM lengths
+), term_df AS (
+  SELECT t.term,COUNT(*) AS df FROM project_memory_terms t
+  JOIN active_memories am ON am.id=t.memory_id
+  WHERE t.term IN <foreach collection="terms" item="term" open="(" separator="," close=")">#{term}</foreach>
+  GROUP BY t.term
+), scored AS (
+  SELECT t.memory_id,
+    SUM(LOG(1.0+(corpus.n-term_df.df+0.5)/(term_df.df+0.5))
+      * (t.frequency*2.2)/(t.frequency+1.2*(0.25+0.75*l.dl/NULLIF(corpus.avgdl,0)))) AS score
+  FROM project_memory_terms t
+  JOIN active_memories am ON am.id=t.memory_id
+  JOIN term_df ON term_df.term=t.term
+  JOIN lengths l ON l.memory_id=t.memory_id
+  CROSS JOIN corpus GROUP BY t.memory_id
+)
 SELECT m.id,m.repo_url,m.content,m.source_ref,m.status,m.created_at,m.decided_at
-FROM (SELECT memory_id,SUM(frequency) AS score FROM project_memory_terms
-      WHERE term IN <foreach collection="terms" item="term" open="(" separator="," close=")">#{term}</foreach>
-      GROUP BY memory_id) matched
+FROM scored matched
 JOIN project_memories m ON m.id=matched.memory_id
 WHERE m.repo_url=#{repoUrl} AND m.status='approved'
 ORDER BY matched.score DESC,m.id LIMIT #{limit}

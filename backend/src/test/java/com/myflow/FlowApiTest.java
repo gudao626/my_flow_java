@@ -160,6 +160,35 @@ class FlowApiTest {
     }
 
     @Test
+    void chatKnowledgeToolUsesRepositoryFromUserMessage() throws Exception {
+        String term = "agentrepo" + UUID.randomUUID().toString().replace("-", "");
+        String alpha = "https://github.com/demo/alpha", beta = "https://github.com/demo/beta";
+        for (String repo : List.of(alpha, beta)) {
+            postJson("/api/knowledge/documents", Jsons.obj()
+                    .put("title", "仓库范围 " + repo)
+                    .put("repo_url", repo)
+                    .put("source_ref", "docs/shared.md")
+                    .put("content", term + " " + repo).toString());
+        }
+        ObjectNode response = tool("scoped-knowledge-1");
+        ((ObjectNode) response.path("tool_calls").get(0).path("function"))
+                .put("name", "search_knowledge")
+                .put("arguments", Jsons.obj().put("query", term).toString());
+        when(model.complete(any(), any(), anyBoolean())).thenReturn(response).thenAnswer(invocation -> {
+            ArrayNode messages = invocation.getArgument(0);
+            String content = "";
+            for (JsonNode item : messages)
+                if ("tool".equals(item.path("role").asText())) content = item.path("content").asText();
+            JsonNode retrieved = Jsons.parse(content);
+            Assertions.assertEquals(alpha, retrieved.path("repo_url").asText());
+            Assertions.assertEquals(1, retrieved.path("hits").size());
+            Assertions.assertEquals(alpha, retrieved.path("hits").get(0).path("repo_url").asText());
+            return text("已按仓库检索。");
+        });
+        postJson("/api/chat", Jsons.obj().put("message", "请查询 " + alpha + " 的 " + term).toString());
+    }
+
+    @Test
     void knowledgeEndpointsValidateInputsWithoutModelCalls() throws Exception {
         mvc.perform(get("/api/knowledge/search")).andExpect(status().isUnprocessableEntity());
         mvc.perform(post("/api/knowledge/documents").contentType("application/json").content("{}"))

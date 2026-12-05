@@ -114,11 +114,16 @@ or run the graph. A candidate is not proof that all required checks are covered.
 paginated metadata/details and lexical search. File reading happens in the browser;
 the backend receives user-provided text, never a server filesystem path or URL to fetch.
 Render all imported/retrieved text escaped. Preserve successful import results if
-refreshing the list fails. Search uses a MySQL term index and frequency ranking, not semantic/vector search. Only the current
-document for each source_ref is searchable; old versions remain viewable and can be
+refreshing the list fails. Search uses a MySQL term index and query-time BM25, not semantic/vector search. The optional GitHub repo_url scopes both imports and searches; an empty URL selects legacy unscoped documents. Only the current
+document for each (repo_url, source_ref) is searchable; old versions remain viewable and can be
 activated explicitly. New imports activate on success; duplicate imports do not activate.
 After switching, clear old search results and keep successful responses on list refresh
 failure. Existing chat answers do not change. Rank is not confidence. The page never calls a model.
+
+`/repo-code` uses `/api/local-repo-code` for read-only GitHub directory and file evidence.
+Keep the returned commit_sha across navigation and file pages so the view stays on one
+commit. Show source_url, line numbers, truncation and limitations. Render repository
+content as escaped text. This page does not call a model or persist code.
 
 `/issue-triage` uses `/api/local-issues` to generate structured Issue reports and
 read persisted history/details. Display category, priority and complexity with their

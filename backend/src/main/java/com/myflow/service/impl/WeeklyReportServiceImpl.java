@@ -232,6 +232,8 @@ Do not invent work, CI outcomes or merge permission. These are historic reports,
         // 用户点击确认后才写本地知识库；固定来源使重复请求复用相同文档。
         var request = new KnowledgeImportDTO();
         request.setTitle(report.getRepoUrl() + " 周报 " + report.getWeekStart());
+        // 周报已由仓库筛选出的报告生成，发布到同一仓库的知识范围，供 Agent 定向检索。
+        request.setRepoUrl(report.getRepoUrl());
         request.setSourceRef("weekly-report:" + id);
         request.setContent(markdown(report));
         var document = knowledge.importDocument(request);
