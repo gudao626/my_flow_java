@@ -1282,3 +1282,33 @@ SQL 先用 `knowledge_documents.repo_url` 和 `(repo_url, source_ref)` 当前版
 重启后端和前端，打开 `/repo-code`，输入你自己的 `https://github.com/gudao626/my_flow_java`，进入 `backend/src/main/java/com/myflow/agent`，打开 `ChatGraph.java`。记录页面显示的 `commit_sha`，点击“在 GitHub 核对”，确认地址含 `/blob/这个 SHA/` 和行号。然后回答：如果你此刻向 main 推送新代码，已打开页面的“继续读取”会读新版本还是旧版本？从 `RepoCodeCollector.read` 中找到依据。无需编写测试。
 
 面试表达：我为 Agent 增加了固定提交的 GitHub 代码证据工具，先解析默认分支到 commit SHA，再让目录和文件读取都按同一 SHA 请求；限制文件大小、行数和路径，返回可追溯行链接，并从本轮用户问题注入仓库范围，防止工具参数跨仓库读取。当前是按路径浏览，尚无代码全文索引或自动关联 PR 风险的能力。
+
+## 33. PR 审查接入固定提交的周边代码
+
+### 33.1 本次补的证据缺口
+
+原审查只把 PR 元数据、最多 20 份有限 patch 和 CI 检查交给模型。补丁能说明“改了什么”，但函数定义、相邻条件等可能在补丁外。本步骤在原有前后版本核验通过后，尝试为**最多两个有有效 diff hunk 的改动文件**补充周边代码。模型多看到上下文，但 `finding.evidence` 仍必须是本次 patch 的逐字子串；周边代码不能单独支撑一个结构化问题。
+
+### 33.2 具体调用顺序
+
+```text
+POST /api/reviews
+  → GitHubTools.reviewContext：读取 PR → files/CI → 再读 PR，比对 head/base
+  → ReviewCodeContextCollector.enrich：从 patch 的 @@ +新行号 解析定位点
+  → RepoCodeCollector.read：用 PR head_sha 读取最多两个文件的有限行
+  → ReviewAnalyzer.analyze：模型看到 patch、CI 和可用周边代码
+  → ReviewAnalyzer.validateReport：只允许 evidence 命中同名文件的 patch
+  → ReviewServiceImpl：保存报告和代码来源链接，不保存文件正文
+```
+
+对每个候选文件，从首个 hunk 新版起始行的前 8 行开始读取；给模型的每份代码最多 24 行，每行最多 160 字符。`RepoCodeCollector` 已限制文件 64 KiB，路径不允许相对跳转，读取固定在 PR 的 `head_sha`。被删除的文件在 head 提交上不存在，因此跳过。没有有效 hunk 时状态为 `not_attempted`；全部成功是 `available`；部分失败是 `partial`；尝试后全部失败是 `unavailable`。周边代码读取失败只降低辅助证据，不丢弃已取得的 patch 和 CI，也不重跑模型。
+
+### 33.3 为什么还要区分“理解上下文”和“证明问题”
+
+模型可能因为周边函数而怀疑一个风险，但报告引用必须让面试官或开发者回到**本次 PR 改动**核对。因此校验器仍从 `files.items[].patch` 中寻找 `finding.evidence`，不会把 `code_context.lines` 当成合法的替代来源。引用存在只能证明文本出现在 patch，不能证明解释在语义上正确。前端展示代码来源链接、提交和行范围，供人工补查；旧报告没有新字段时仍能打开。
+
+### 33.4 你的小练习（不用写测试）
+
+打开 `ReviewCodeContextCollector.enrich`，找出从 `@@` 取新版行号的位置，再到 `ReviewAnalyzer.validateReport` 找 `patch.asText().contains(finding.getEvidence())`。用自己的话回答：若某一段风险文字只出现在补充读取的源文件中、没有出现在 PR patch 中，为什么模型即使输出了这条 finding，最终也会被拒绝？随后在 `/pr-review` 查看历史报告的“改动文件的周边代码”区域；旧报告显示缺少字段属于预期现象。
+
+面试可表述：我把提交固定的 GitHub 文件读取接进 PR 审查，基于 diff hunk 定位有限周边代码，并使用 PR head SHA 防止把默认分支当成改动版本；辅助采集失败降级、保存来源元数据、维持 patch 原文引用校验。当前只尝试最多两个文件，不提供全仓库调用图或跨文件语义验证。

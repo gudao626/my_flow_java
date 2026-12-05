@@ -66,6 +66,20 @@ class ReviewValidationTest {
     }
 
     @Test
+    void codeContextCannotReplacePatchEvidence() {
+        var context = FlowApiTest.context();
+        var extra = Jsons.obj();
+        var item = Jsons.obj().put("filename", "app.java");
+        item.putArray("lines").add(Jsons.obj().put("text", "dangerousCall()"));
+        extra.putArray("items").add(item);
+        context.set("code_context", extra);
+        var output = report();
+        ((ObjectNode) output.path("findings").get(0)).put("evidence", "dangerousCall()");
+        Assertions.assertThrows(BusinessException.class,
+                () -> service.validateReport(output.toString(), context));
+    }
+
+    @Test
     void wrongFileAndInvalidSeverityAreRejected() {
         for (String key : new String[] {"filename", "severity"}) {
             ObjectNode report = report();

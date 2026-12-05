@@ -20,5 +20,6 @@
 - ProjectMemory 候选按规范化 GitHub 仓库链接隔离；只有人工批准后才进入独立 MySQL 词项索引。Agent 工具可提议和按仓库检索，但不能批准或撤销。检索结果是历史经验，不是实时事实；尚无自动摘要压缩、Embedding 或过期治理。
 - ChatGraph 通过 MemoryContextAssembler 只在最新用户消息中明确出现唯一 GitHub 仓库时预加载已批准记忆；最多 3 条，每条有限截断，执行摘要只记录状态和记忆 ID。多个仓库不自动选择；记忆是低信任历史数据，实时事实仍需 GitHub 核验。检索失败不阻断聊天，不能声称已有精确 Token 预算。
 - RepoCodeCollector 通过固定 GitHub API 只读按提交 SHA 浏览目录和文本文件；Agent 的 list_repo_code/read_repo_code 只允许读取本轮用户问题中的唯一仓库。目录最多 100 项、文件最多 64 KiB、单页 60 行/每行 240 字符；返回行链接与截断提示。不声称整仓库搜索、自动同步、执行代码或安全隔离完整实现。
+- ReviewCodeContextCollector 仅在 PR 版本核验通过后，按 head_sha 读取最多两个带 hunk 的改动文件，每个只给模型 24 行、每行 160 字符；失败降级不丢弃 patch。ReviewAnalyzer 的 finding.evidence 仍只能逐字来自 patch。报告仅保存代码链接与行号，不保存代码正文；前端允许旧报告缺少这些字段。
 - ContextBudgeter 在 ChatGraph 两个模型调用入口控制 messages JSON 的 32000 字符上限；先移除最早会话历史，再显式截断过长工具正文，仍超限返回 422。统计写入执行摘要。它不计工具 schema、输出预留或供应商 Tokenizer，不能声称解决真实上下文长度限制。
 - WeeklyReportServiceImpl 仅按仓库与 UTC 周汇总本地保存的五类报告，最多 30 条，模型条目必须引用真实来源 ID；草稿保存失败仍返回可下载结果，用户提供 ACTION_APPROVAL_KEY 显式确认后才导入本地知识库。WeeklyScheduleService 在配置仓库后周一定时生成上一完整 UTC 周草稿，MySQL 复合主键原子抢占防重复，失败/不确定不自动重试；没有全量 GitHub 同步、跨周补偿、编辑审阅或账号级发布权限。

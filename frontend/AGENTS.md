@@ -142,6 +142,9 @@ generated report if refreshing history fails; never retry POST automatically.
 Only claim saved when report_saved is true. Reports never execute fixes.
 
 The `/pr-review` page displays structured findings, evidence, CI and limitations.
+It may display optional head-commit code references and code_context_status; old reports
+can lack both. Model findings still require verbatim PR patch evidence, and code links
+are supporting context rather than proof that a conclusion is correct.
 Its fixed `/api/local-review` proxy calls Java Spring Boot `/api/reviews`. Reports are
 downloadable locally and persisted in the MySQL `reviews` table with independent
 review IDs. `/api/local-review` GET proxies paginated history and report details.

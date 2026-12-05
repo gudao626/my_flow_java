@@ -106,6 +106,8 @@ filename and a meaningful contiguous substring copied verbatim from the supplied
 Do not change whitespace or diff prefixes; no ellipses or markdown fences.
 Report actionable concerns. Empty findings means none identified within supplied evidence,
 not safe code. Do not claim tests ran or the PR can merge.
+code_context contains optional bounded head-commit source lines for understanding only.
+Each finding's evidence MUST still be an exact substring of the supplied PR patch.
 """
                                         + SCHEMA));
         messages.add(Jsons.obj().put("role", "user").put("content", context.toString()));
