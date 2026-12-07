@@ -51,7 +51,7 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeDocument.Chunk
               CROSS JOIN corpus GROUP BY t.chunk_id
             )
             SELECT d.id AS document_id,d.title,d.repo_url,d.source_ref,d.content_hash,
-                   c.chunk_index,c.start_line,c.end_line,c.content,
+                   c.chunk_index,c.start_line,c.end_line,c.content,c.embedding_json,
                    -matched.score AS `rank`
             FROM scored matched
             JOIN knowledge_chunks c ON c.id=matched.chunk_id
@@ -64,4 +64,19 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeDocument.Chunk
     List<KnowledgeSearchVO.Hit> search(
             @Param("repoUrl") String repoUrl,
             @Param("terms") List<String> terms, @Param("limit") int limit);
+
+    /** 只读取当前版本候选片段；向量相似度和 RRF 在 Java 中计算，避免把向量逻辑写死在 SQL。 */
+    @Select("""
+            SELECT d.id AS document_id,d.title,d.repo_url,d.source_ref,d.content_hash,
+                   c.chunk_index,c.start_line,c.end_line,c.content,c.embedding_json
+            FROM knowledge_chunks c
+            JOIN knowledge_documents d ON d.id=c.document_id
+            JOIN knowledge_sources s ON s.repo_url=d.repo_url AND s.source_ref=d.source_ref
+              AND s.active_document_id=d.id
+            WHERE d.repo_url=#{repoUrl}
+            ORDER BY c.id
+            LIMIT #{limit}
+            """)
+    List<KnowledgeSearchVO.Hit> selectActiveChunks(
+            @Param("repoUrl") String repoUrl, @Param("limit") int limit);
 }

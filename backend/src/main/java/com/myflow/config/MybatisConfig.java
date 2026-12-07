@@ -35,6 +35,8 @@ public class MybatisConfig {
                 statement.execute("ALTER TABLE knowledge_documents ADD COLUMN repo_url VARCHAR(300) NOT NULL DEFAULT ''");
             if (!hasColumn(connection, "knowledge_sources", "repo_url"))
                 statement.execute("ALTER TABLE knowledge_sources ADD COLUMN repo_url VARCHAR(300) NOT NULL DEFAULT ''");
+            if (!hasColumn(connection, "knowledge_chunks", "embedding_json"))
+                statement.execute("ALTER TABLE knowledge_chunks ADD COLUMN embedding_json LONGTEXT NULL");
             if (!hasIndex(connection, "knowledge_documents", "idx_knowledge_repo_source"))
                 statement.execute("CREATE INDEX idx_knowledge_repo_source ON knowledge_documents(repo_url,source_ref)");
             if (!hasCompositeSourceKey(connection))

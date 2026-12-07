@@ -525,7 +525,7 @@ GET 列表和详情只读取数据库，不访问 GitHub 或模型。列表分�
 
 ### 17.1 这一步实现到哪里
 
-之前 Agent 的工具主要查询 GitHub。现在新增本地知识库：手工导入文本 → 脱敏 → 分段 → 索引 → 检索 → 把原文返回给聊天模型。它是基于词法检索的问答基础，不要求新增 Embedding 服务或向量数据库。
+之前 Agent 的工具主要查询 GitHub。现在新增本地知识库：手工导入文本 → 脱敏 → 分段 → 词项/向量索引 → BM25 与向量混合检索 → 把原文返回给聊天模型。未配置外部 Embedding 时仍可用本地哈希基线，不要求本地部署向量数据库。
 
 当前没有自动同步仓库文档、向量语义召回、重排模型、答案引用强校验或完整 RAG 评估。当前版本管理在第 18 节实现。PR/CI/Issue 的固定分析流程也不会自动查询知识库；本步骤先接入聊天 Graph。
 
@@ -607,7 +607,7 @@ search 的 status=empty 表示词法未命中，不代表知识库一定没有�
 5. 阅读练习：为什么导入文档要使用事务，而 PR/CI 调用模型时不应开启长数据库事务？
 6. 小修改练习：把 OVERLAP 从 200 改为 100，在修改来源标签后重新导入较长的文档，观察片段边界。不要假定修改参数会自动重建旧索引；当前重复导入复用原记录，尚未实现重建任务。
 
-面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 MySQL 词项倒排检索，在当前生效版本语料上计算 BM25，并将证据查询封装成 LangGraph4j 工具；通过事务保证文档、片段和索引的一致性。向量检索、检索评估和强制答案引用校验仍是后续改进项。
+面试可以表述为：实现手工研发文档导入、版本定位、重叠分段与 MySQL 词项倒排检索，在当前生效版本语料上计算 BM25，并进一步接入可插拔 Embedding、余弦召回、RRF 融合和轻量重排，将证据查询封装成 LangGraph4j 工具；通过事务保证文档、片段、词项和向量的一致性。真实检索评测和强制答案引用校验仍是后续改进项。
 
 ## 18. 知识库生效版本：避免把旧说明当成当前事实
 
@@ -1201,7 +1201,7 @@ Spring @Scheduled / 人工带密钥触发
 
 ### 30.3 检索为什么不用 MySQL 的默认全文索引
 
-项目已有固定中文双字词和英文分词规则。这里用明确的 MySQL 倒排表保存 `(term, chunk_id, frequency)` 或 `(term, memory_id, frequency)`。导入片段、批准/撤销记忆时，正文与词项在同一事务写入或删除。查询用参数绑定的词项列表，先在倒排表定位 ID，再按当前版本或仓库范围统计语料并计算 BM25；查询时计算，分数不单独存表。它仍是关键词检索，**不等于语义检索**。未来若接入 Embedding、向量库或混合检索，需要另行实现并评估。
+项目已有固定中文双字词和英文分词规则。这里用 MySQL 倒排表保存 `(term, chunk_id, frequency)`，并在 `knowledge_chunks.embedding_json` 保存可插拔的片段向量。导入片段时，正文、词项和向量在同一事务写入。查询先用参数绑定的词项列表计算 BM25，再读取当前版本候选向量计算余弦相似度，交给 RRF 和轻量重排；查询时不单独保存分数。默认哈希向量是可运行基线，配置 OpenAI 兼容 Embedding 后才具备真实语义表示，仍需评测验证。
 
 ### 30.4 MySQL 与 SQLite 的一个实际差异
 
@@ -1209,7 +1209,7 @@ Spring @Scheduled / 人工带密钥触发
 
 ### 30.5 练习：只阅读和操作接口
 
-启动 MySQL 和后端后，在 Swagger 的 `/api/knowledge/search` 输入已有文档的英文关键词，观察 `engine=mysql_term_bm25`、`terms`、`hits` 与负数 `rank`；再打开 `KnowledgeChunkMapper.search`，沿 `knowledge_terms → knowledge_chunks → knowledge_documents → knowledge_sources` 逐步解释每次 JOIN 的作用。最后想一想：为什么迁移器在目标库已有数据时直接停止，而不是使用 `INSERT IGNORE` 跳过重复行？
+启动 MySQL 和后端后，在 Swagger 的 `/api/knowledge/search` 输入已有文档的英文关键词，观察 `engine`、`embedding_mode`、`terms`、`vector_score`、`rrf_score`、`rerank_score` 与负数 `rank`；再打开 `KnowledgeChunkMapper.search` 和 `HybridKnowledgeRanker`，沿 `knowledge_terms → knowledge_chunks → knowledge_documents → knowledge_sources` 逐步解释 BM25 与向量候选的来源。最后想一想：为什么迁移器在目标库已有数据时直接停止，而不是使用 `INSERT IGNORE` 跳过重复行？
 
 ## 31. 仓库级知识检索：让 Agent 只拿当前项目的文档
 
@@ -1447,3 +1447,73 @@ WorkflowController
 3. 手动访问 `/api/local-workflows?action=metrics`，再刷新页面，观察它不会新增工作流记录，也不会触发模型调用。
 
 面试表述：我在 Agent 协作图之上增加了只读运行治理指标，从 MySQL 历史快照聚合状态、耗时、模型调用和阶段失败率，并在前端提供运行概览；通过固定采样上限控制查询成本，同时明确指标不等于模型准确率或合并决策。
+
+## 37. 混合检索：向量、RRF 与 Rerank 的完整调用链
+
+### 37.1 这一步解决什么问题
+
+纯 BM25 只能依赖词面重合。例如文档写“启动服务”，用户搜索“运行应用”，如果没有共同词项，关键词召回可能为空。纯向量召回又可能把语义相近但证据不精确的片段排在前面。因此检索通常分为：关键词召回、向量召回、融合和重排四步。
+
+本项目新增了一个可插拔的向量层和重排层：未配置 Embedding 服务时，每个知识片段保存 96 维本地哈希向量；配置 OpenAI 兼容 Embedding 服务后，导入时保存真实向量。查询时同时执行 MySQL BM25 和余弦相似度候选召回，再用 Reciprocal Rank Fusion（RRF）融合排名；未配置 Rerank 服务时对标题和来源做轻量元数据加权，配置兼容 `/rerank` 的服务后改用模型重排。默认基线可离线运行，但哈希向量不具备真正 Embedding 模型的语义能力。
+
+### 37.2 导入链路：什么时候生成向量
+
+```text
+POST /api/knowledge/documents
+  → KnowledgeServiceImpl.importDocument
+  → 脱敏、分段、建立词项频次
+  → EmbeddingService.embedBatch(chunk.contents)
+  → embedding_json 与正文、词项在同一事务写入
+  → activateVersion 切换当前版本
+```
+
+`knowledge_chunks.embedding_json` 保存一个 JSON 数组，例如 `[0.0,0.12,...]`。旧库已有的片段可能没有这个字段，查询时会根据正文懒计算，因此不需要重新导入旧文档。DDL 升级写在 `MybatisConfig.upgradeKnowledgeScope`，重启会检查列是否存在后再增量添加。
+
+### 37.3 哈希向量如何工作
+
+未配置远程服务时，`KnowledgeEmbedding` 先复用 `KnowledgeText.terms` 分词，然后对每个词项计算 Java `hashCode`：
+
+1. 用哈希值的余数选择 96 个桶中的一个。
+2. 根据哈希最低位决定正负方向。
+3. 按词长给桶累加权重。
+4. 对整个数组做 L2 归一化。
+
+这样相同文本一定生成相同向量，也不需要下载模型或支付 Embedding API；缺点是不同词可能哈希碰撞，词义相近的词也不会自动得到相近向量。因此面试中只能称为“固定维度哈希向量基线”，不能称为 BGE/OpenAI 语义向量。
+
+### 37.4 查询、RRF 和重排
+
+```text
+KnowledgeServiceImpl.search
+  ├─ chunks.search：BM25 取最多 50 个关键词候选
+  ├─ chunks.selectActiveChunks：读取当前版本最多 2000 个向量候选
+  └─ HybridKnowledgeRanker.rank
+  ├─ EmbeddingService.embed(query) 获取查询向量（远程或本地回退）
+  ├─ 计算 query/chunk 余弦相似度
+       ├─ 各取前 50 个，记录 lexical_rank/vector_rank
+       ├─ RRF = 1/(60 + lexical_rank) + 1/(60 + vector_rank)
+       ├─ 本地模式加入很小的标题/source_ref 命中 boost，远程模式调用 RerankService
+       └─ 输出 vector_score、rrf_score、rerank_score、rank
+```
+
+RRF 的关键点是只融合“名次”，而不是直接把 BM25 分数和余弦分数相加。两种分数的数值范围不同，直接相加会让某一侧支配结果。`rank` 仍然保持项目原来的约定：返回负的最终分数，数值越小表示排序越靠前。
+
+### 37.5 前端与 Agent 如何使用
+
+`KnowledgeSearchVO` 新增 `vector_score`、`rrf_score`、`rerank_score`，页面展示混合分数和向量分数；`embedding_json` 被 `@JsonIgnore`，不会泄露给浏览器。聊天 Agent 的 `search_knowledge` 工具不需要改调用方式，它仍然接收同一个搜索接口，只是拿到的片段排序更丰富。
+
+### 37.6 这一步仍然没有完成什么
+
+- 默认未配置真实 Embedding 模型时，无法保证语义相似度质量；配置后仍需用评测集验证。
+- 没有 Milvus/pgvector 等专用向量索引，向量候选目前最多扫描 2000 个当前片段。
+- 未配置 RERANK 三项时，当前重排只使用轻量元数据 boost；配置后可调用兼容 `/rerank` 的模型，但仍需评测模型输出。
+- 没有 Ragas 或固定问题集来证明召回率、MRR、Recall@K 真的提升。
+
+如果接入 BGE 或 OpenAI 兼容 Embedding，只需在 `.env` 配置 `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL` 和 `EMBEDDING_API_KEY`，`EmbeddingService` 会批量请求 `/embeddings`；请求失败会回退本地向量，避免导入链路完全失败。配置 `RERANK_BASE_URL`、`RERANK_MODEL`、`RERANK_API_KEY` 后，`RerankService` 会把候选正文批量提交到 `/rerank`。切换 Embedding 后建议重新导入文档生成同维度向量；数据量变大后，再把 `selectActiveChunks` 替换为向量库 Top-K 查询。
+
+### 37.7 小练习（不用写测试）
+
+1. 在 `/knowledge` 导入一份包含“启动后端”和“数据库迁移”的文档，搜索其中一个词，观察结果中的 `vector_score`、`rrf_score` 和 `rerank_score`。
+2. 打开 `KnowledgeServiceImpl.search`，指出 BM25 候选和向量候选分别在哪一行取得，解释为什么最终 limit 之前要先取更大的候选集。
+3. 打开 `HybridKnowledgeRanker.score`，用自己的话解释为什么 RRF 常量使用 `60`，以及为什么最终 `rank` 是负数。
+
+面试表述：我在 MySQL BM25 的基础上增加了固定维度向量候选召回，用余弦相似度得到第二路结果，再通过 RRF 融合不同排序信号，最后进行轻量重排；为了保证本地可运行，我先实现了哈希向量基线，并明确它与真实 Embedding/Milvus 的能力边界。

@@ -129,7 +129,7 @@ refreshing the list fails. Search uses a MySQL term index and query-time BM25, n
 document for each (repo_url, source_ref) is searchable; old versions remain viewable and can be
 activated explicitly. New imports activate on success; duplicate imports do not activate.
 After switching, clear old search results and keep successful responses on list refresh
-failure. Existing chat answers do not change. Rank is not confidence. The page never calls a model.
+failure. Search now displays a local hashed-vector baseline blended with BM25 by RRF and lightweight metadata reranking; this is not semantic Embedding/Milvus retrieval. Existing chat answers do not change. Rank is not confidence. The page never calls a model.
 
 `/repo-code` uses `/api/local-repo-code` for read-only GitHub directory and file evidence.
 Keep the returned commit_sha across navigation and file pages so the view stays on one

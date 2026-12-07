@@ -68,7 +68,7 @@ class KnowledgeTest {
         var shortDocument = knowledge.importDocument(shortRequest);
 
         var result = knowledge.search(common + " " + rare, 10);
-        Assertions.assertEquals("mysql_term_bm25", result.getEngine());
+        Assertions.assertEquals("mysql_bm25_local_hash_baseline_rrf_rerank", result.getEngine());
         Assertions.assertEquals(shortDocument.getDocumentId(), result.getHits().get(0).getDocumentId());
         Assertions.assertTrue(result.getHits().get(0).getRank() < 0);
         Assertions.assertTrue(result.getHits().stream()

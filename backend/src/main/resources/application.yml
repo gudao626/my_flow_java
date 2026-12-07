@@ -25,6 +25,12 @@ myflow:
   llm-api-key: ${LLM_API_KEY:}
   llm-model: ${LLM_MODEL:}
   github-token: ${GITHUB_TOKEN:}
+  embedding-base-url: ${EMBEDDING_BASE_URL:}
+  embedding-api-key: ${EMBEDDING_API_KEY:}
+  embedding-model: ${EMBEDDING_MODEL:}
+  rerank-base-url: ${RERANK_BASE_URL:}
+  rerank-api-key: ${RERANK_API_KEY:}
+  rerank-model: ${RERANK_MODEL:}
   action-approval-key: ${ACTION_APPROVAL_KEY:}
   weekly-report-repos: ${WEEKLY_REPORT_REPOS:}
   weekly-report-cron: ${WEEKLY_REPORT_CRON:0 0 9 * * MON}

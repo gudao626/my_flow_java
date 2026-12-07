@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id VARCHAR(128) PRIMARY KEY,document_id VARCHAR(128) NOT NULL,chunk_index INT NOT NULL,
-  start_line INT NOT NULL,end_line INT NOT NULL,content TEXT NOT NULL,
+  start_line INT NOT NULL,end_line INT NOT NULL,content TEXT NOT NULL,embedding_json LONGTEXT NULL,
   seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
   UNIQUE KEY uq_knowledge_chunk (document_id,chunk_index)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

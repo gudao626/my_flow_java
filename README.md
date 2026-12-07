@@ -49,7 +49,7 @@ cd D:\Codex_code\myflowJava
 
 ## 配置
 
-根目录 `.env` 使用 `KEY=value` 格式，不加引号。支持 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、`GITHUB_TOKEN`、`SERVER_PORT`。默认连接 `127.0.0.1:3306/myflow`；密码只留在本地 `.env`，不要提交。
+根目录 `.env` 使用 `KEY=value` 格式，不加引号。支持 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、可选的 `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`、`EMBEDDING_API_KEY`、`RERANK_BASE_URL`、`RERANK_MODEL`、`RERANK_API_KEY`、`GITHUB_TOKEN`、`SERVER_PORT`。Embedding 三项留空时使用本地哈希向量基线；填写 OpenAI 兼容 Embedding 服务后，新导入文档会保存真实向量。Rerank 三项留空时使用本地元数据规则；填写兼容 `/rerank` 的服务后使用模型重排。默认连接 `127.0.0.1:3306/myflow`；密码只留在本地 `.env`，不要提交。
 模型名继续沿用你自己已验证可用的配置，不在代码中假定某个供应商型号。
 系统环境变量可覆盖文件配置，改后重启。密钥只用于服务端 HTTP 请求，不进入工具参数或执行日志。
 `AGENT_BACKEND_URL` 可在 `frontend/.env.local` 设置，只用于 Next.js 服务端代理，默认 `http://127.0.0.1:8001`。
@@ -76,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 - Issue × PR × CI 受控协作图：受约束 Planner 根据输入选择 `pr→ci→observer` 或 `issue→pr→ci→observer`，后端校验节点、依赖和预算后才路由；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
 - 工作流质量评估：历史快照可执行本地确定性审计，输出计划合法性、阶段完成率、版本一致性、Finding 证据引用率和人工复核要求；不重新调用模型、GitHub 或协作图。
 - 工作流运行指标：从最近 100 条快照计算状态分布、平均耗时、模型调用、阶段失败率和待确认数量，支持后端 Agent 的执行治理与故障定位。
-- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排与 BM25、按仓库管理当前版本、来源/行号/引用 ID；聊天通过 search_knowledge 使用当前仓库范围的证据。
+- 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排与 BM25、可插拔 Embedding、RRF 融合和可插拔 Rerank（默认本地规则）、按仓库管理当前版本、来源/行号/引用 ID；聊天通过 search_knowledge 使用当前仓库范围的证据。
 - 仓库代码证据：按默认分支当前提交列目录，再用同一 SHA 读取单个 UTF-8 文件的有限行；聊天可调用 `list_repo_code` 和 `read_repo_code`，必须在本轮问题里明确仓库 URL。PR 审查还会尝试读取最多两个改动文件在 `head_sha` 上的周边代码；问题引用仍须来自 patch 原文。返回可核对的 GitHub 文件行链接，不克隆仓库、不执行代码。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
 - 单个 GitHub Actions Job 的日志诊断：有界下载、基础脱敏、错误片段提取、带引用的根因假设与处理建议；报告落库、分页历史、按 Job 筛选和 JSON 下载。
@@ -102,11 +102,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | PR 风险审查 | 有限 diff、CI 与最多两个改动文件的 head 提交周边代码已实现 | 高风险路径策略、更多跨文件上下文、证据约束下的合入建议 |
 | CI 智能排障 | 单 Job 日志诊断已实现 | 多 Job 汇总、失败链路与代码关联 |
 | 多 Agent 协同决策 | 受约束动态计划和固定串行节点已实现 | 模型生成计划、依赖调度、并行执行、冲突检查、Synthesis 与确认点 |
-| 长对话与记忆 | 有限会话历史、人审召回、有界预加载和消息字符预算已实现 | 长对话摘要压缩、精确 Token 预算、向量检索与过期治理 |
+| 长对话与记忆 | 有限会话历史、人审召回、有界预加载和消息字符预算已实现 | 长对话摘要压缩、精确 Token 预算、语义 Embedding 记忆与过期治理 |
 | 自动周报与沉淀 | 手动/配置后定时生成有来源的草稿、调度记录与人工确认后写入知识库已实现 | 真实活动增量同步、跨周补偿、编辑审阅与重复来源消歧 |
 | 安全草稿机制 | Issue 评论草稿、人工确认与状态流转已实现 | 完整审计事件、更多写操作类型、账号级权限与人工核对流程 |
 
-还要补齐向量与关键词混合检索、SSE 进度、MCP/Skill 扩展与 Agent 评测。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前 Planner 是程序规则，不是让模型自由生成可执行节点；简历应写“受约束动态规划”，不能写成自主规划平台。
+当前已实现本地哈希向量与 BM25 的混合检索、RRF 融合和规则重排；仍需补齐真实 Embedding/Milvus、检索评测、SSE 进度、MCP/Skill 扩展与 Agent Eval Harness。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前 Planner 是程序规则，不是让模型自由生成可执行节点；简历应写“受约束动态规划”，不能写成自主规划平台。
 
 ## 接口
 
@@ -258,7 +258,7 @@ analysis 内的 category、priority、complexity 共用 Decision 结构：value�
 
 检索“启动后端”“report_saved”等关键词，查看原文、行号、SHA-256 和引用 ID。页面检索只查所填仓库范围，留空只查未归属资料；不调用模型。聊天工作台在**本轮消息**写出唯一的 GitHub 仓库 URL 后，后端才把 `search_knowledge` 限定到该仓库；模型不能自行指定范围。已确认发布的周报会进入对应仓库范围。
 
-当前是 MySQL 词项倒排检索，中文采用双字词、英文转小写分词，最多取 16 个不同查询词，以 OR 组合；检索时只在所选仓库的当前版本片段上统计词频、文档频率和长度并计算 BM25。接口保留 `rank=-BM25`，越小越靠前，页面显示正的 BM25 分数；它不是置信度。尚未接入 Embedding、向量/混合检索、重排或自动同步，聊天引用也没有强制程序校验。只索引正文；历史版本词项保留，但查询只返回当前版本。不同来源之间的内容冲突尚未解决。详细实现见 LEARNING.md 第 17、18、31 节。
+当前检索先用 MySQL 词项倒排计算 BM25，再用固定维度本地哈希向量计算余弦相似度，使用 RRF 融合两个召回列表，最后对标题和来源做轻量重排。中文采用双字词、英文转小写分词，最多取 16 个不同查询词；只在所选仓库的当前版本片段上检索。接口的 `rank` 是负重排分数，越小越靠前；`vector_score`、`rrf_score`、`rerank_score` 用于解释排序，不是置信度。当前没有真实 Embedding 模型、Milvus、Rerank 模型或自动同步，聊天引用也没有强制程序校验。旧片段没有向量时查询阶段懒计算；新导入片段会保存向量。详细实现见 LEARNING.md 第 17、18、37 节。
 
 ## 仓库代码证据使用
 
@@ -291,6 +291,6 @@ status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交
 - 报告保存的是分析结果与版本标识，不是完整仓库快照或模型内部推理。
 - 版本检查是前后观察，不是原子快照；CI 成功不等于可合并；引用存在不证明模型判断正确。
 - 当前为本机单用户开发服务，未实现登录、用户隔离、持久化会话、写 GitHub 操作。
-- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、向量/混合检索与检索评估、自主 Planner/Observer 与动态并行协作、长对话摘要、周报全量活动同步及完整账号权限等。
+- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、真实 Embedding/Milvus 与检索评估、自主 Planner/Observer 与动态并行协作、长对话摘要、周报全量活动同步及完整账号权限等。当前知识库的混合检索是本地哈希向量基线，不应表述为语义 Embedding 检索。
 
 本项目是独立学习实现；前端来自原项目，保留根目录 LICENSE 中原作者声明。简历应围绕你实际实现并能解释的能力，不宣称已有未落地的功能。

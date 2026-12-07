@@ -12,7 +12,7 @@
 - 数据持久化使用 MyBatis-Plus。JavaBean 使用 Lombok，业务接口尽量返回明确 VO，模型/GitHub 协议边界可以使用 JsonNode。
 - Java HTTP 响应统一 Result(success,errorMsg,data,total)，业务对象字段保留 snake_case；Next.js 代理统一拆出 data。
 - 避免为相同字段重复建 DTO/VO。仅属于父对象的简单子项优先用 static 内部类；完整请求、模型输出、响应报告和数据库实体仍按职责区分。
-- 已实现手工文本导入、重叠分段、MySQL 词项倒排检索与 BM25 排序、按 (repo_url, source_ref) 管理当前版本和 search_knowledge 聊天工具。仓库 URL 来自本轮用户消息并由后端注入工具，未指定时只检索未归属资料；新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。不声称已有 Embedding、向量检索、自动同步、强制答案引用校验、用户权限隔离或完整 RAG 评估。
+- 已实现手工文本导入、重叠分段、MySQL BM25、可插拔 Embedding、RRF 融合和可插拔 Rerank（默认哈希向量与本地元数据规则），并按 (repo_url, source_ref) 管理当前版本和 search_knowledge 聊天工具。仓库 URL 来自本轮用户消息并由后端注入工具，未指定时只检索未归属资料；新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。未配置外部服务时不要把哈希向量表述为真实语义 Embedding，也不要声称已有 Milvus、自动同步、强制答案引用校验、用户权限隔离或完整 RAG 评估。
 - CollaborationGraph 使用 PlannerPolicy 生成受约束节点计划：按是否有同仓库 Issue 选择 `pr→ci→observer` 或 `issue→pr→ci→observer`，校验允许节点、依赖顺序、输入证据和最大节点数；校验失败回退安全固定计划。Issue 失败仍继续 PR，PR 失败跳过 CI；同仓库单 Job 先核验 SHA 再调用 CI 模型。Observer 必须标记 Issue 与 PR 关联未经验证，不能声称需求已实现。图支持阶段记录、部分结果和独立工作流历史；它不是模型自由规划、并行执行或完整多 Agent 平台。
 - 已实现 `GET /api/workflows/{id}/evaluation` 的工作流快照规则评估：只读取已保存 VO，检查计划、阶段完成率、版本一致性、Finding 引用和人工复核条件；不重新调用模型、GitHub 或图。它是可解释的完整性审计，不是模型质量评分或合并授权。
 - 已实现 `GET /api/workflows/metrics`：只读取最近 100 条 `workflow_runs` 快照，聚合状态分布、平均耗时、模型调用、阶段失败率和待确认数量。指标是运行治理样本，不是模型准确率、全量实时监控或合并许可。

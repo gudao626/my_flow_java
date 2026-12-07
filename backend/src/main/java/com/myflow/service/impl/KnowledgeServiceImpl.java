@@ -7,6 +7,9 @@ import com.myflow.exception.BusinessException;
 import com.myflow.mapper.KnowledgeChunkMapper;
 import com.myflow.mapper.KnowledgeDocumentMapper;
 import com.myflow.service.IKnowledgeService;
+import com.myflow.service.HybridKnowledgeRanker;
+import com.myflow.llm.EmbeddingService;
+import com.myflow.llm.RerankService;
 import com.myflow.utils.*;
 import com.myflow.vo.*;
 
@@ -26,6 +29,9 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
     private final KnowledgeDocumentMapper documents;
     private final KnowledgeChunkMapper chunks;
     private final FlowConfig config;
+    private final HybridKnowledgeRanker ranker;
+    private final EmbeddingService embeddingService;
+    private final RerankService rerankService;
 
     @Override
     @Transactional
@@ -54,7 +60,11 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
             // 重复导入只复用，不把旧版悄悄切回当前版本。
             return toVO(documents.selectVersion(document.getId()), true);
         // 三种数据必须同时提交：文档、片段、全文索引；任意一步失败都会回滚。
-        for (var part : parts) {
+        var embeddings = embeddingService.embedBatch(parts.stream().map(KnowledgeDocument.Chunk::getContent).toList());
+        for (int i = 0; i < parts.size(); i++) {
+            var part = parts.get(i);
+            // 导入时保存向量，查询不需要重复编码；旧数据没有该列时会在查询阶段使用兼容基线。
+            part.setEmbeddingJson(KnowledgeEmbedding.serialize(embeddings.get(i)));
             var counts = KnowledgeText.frequencies(KnowledgeText.terms(part.getContent()));
             if (chunks.insert(part) != 1
                     || (!counts.isEmpty() && chunks.insertIndex(part.getId(), counts) != counts.size()))
@@ -116,7 +126,13 @@ public class KnowledgeServiceImpl implements IKnowledgeService {
         result.setQuery(query.strip());
         result.setRepoUrl(scope);
         result.setTerms(terms);
-        result.setHits(chunks.search(scope, terms, limit));
+        result.setEmbeddingMode(embeddingService.mode());
+        result.setRerankMode(rerankService.mode());
+        result.setEngine("mysql_bm25_" + embeddingService.mode() + "_rrf_rerank");
+        int candidateLimit = Math.min(50, Math.max(20, limit * 4));
+        var lexicalHits = chunks.search(scope, terms, candidateLimit);
+        var vectorCandidates = chunks.selectActiveChunks(scope, 2000);
+        result.setHits(ranker.rank(query, terms, lexicalHits, vectorCandidates, limit));
         result.setStatus(result.getHits().isEmpty() ? "empty" : "matched");
         for (var hit : result.getHits())
             hit.setCitationId("K:" + hit.getDocumentId() + ":" + hit.getChunkIndex());

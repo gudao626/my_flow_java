@@ -6,9 +6,9 @@ import { useEffect, useState } from "react";
 type Document = { document_id: string; title: string; repo_url: string; source_ref: string; content_hash: string;
   created_at: string; chunk_count: number; already_exists: boolean; active: boolean; content: string | null };
 type Page = { total: number; offset: number; items: Document[] };
-type Search = { status: string; engine: string; repo_url: string; active_versions_only: boolean; terms: string[]; limitations: string[];
+type Search = { status: string; engine: string; embedding_mode?: string; rerank_mode?: string; repo_url: string; active_versions_only: boolean; terms: string[]; limitations: string[];
   hits: { document_id: string; title: string; repo_url: string; source_ref: string; content_hash: string;
-    chunk_index: number; start_line: number; end_line: number; content: string; rank: number; citation_id: string }[] };
+    chunk_index: number; start_line: number; end_line: number; content: string; rank: number; vector_score?: number; rrf_score?: number; rerank_score?: number; citation_id: string }[] };
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, cache: "no-store" });
@@ -140,11 +140,11 @@ export default function KnowledgePage() {
          }); }}><label className="sr-only" htmlFor="knowledge-query">检索关键词</label><input id="knowledge-query" required maxLength={500} disabled={busy} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="例如：启动后端、report_saved、CI 日志" className="min-w-0 flex-1 rounded-lg border p-3" /><button disabled={busy || !query.trim()} className="rounded-lg bg-indigo-600 px-4 py-2 text-white disabled:opacity-50">检索</button></form>
         <p className="text-xs text-slate-500">当前范围：{repoUrl.trim() || "未归属仓库资料"}。只检索该范围内各来源的当前版本；切换版本后请重新检索。聊天时在本轮问题写出仓库 URL，Agent 才能检索该仓库文档。</p>
         {results && <>
-          <p className="text-sm text-slate-600">范围：{results.repo_url || "未归属仓库"} · 分词：{results.terms.join(" / ")} · 引擎 {results.engine}</p>
+          <p className="text-sm text-slate-600">范围：{results.repo_url || "未归属仓库"} · 分词：{results.terms.join(" / ")} · 引擎 {results.engine} · 向量 {results.embedding_mode ?? "旧记录"} · 重排 {results.rerank_mode ?? "旧记录"}</p>
           {results.hits.length === 0 && <p>没有匹配片段。可以换用文档中的关键词；未命中不代表资料一定不存在。</p>}
           {results.hits.map((hit) => <article key={hit.citation_id} className="space-y-3 rounded-xl border p-4">
             <h3 className="font-medium">{hit.title} · 第 {hit.start_line}～{hit.end_line} 行</h3>
-            <p className="break-all text-xs text-slate-500">{hit.repo_url || "未归属仓库"} · {hit.source_ref} · 版本 {hit.content_hash.slice(0, 12)} · BM25 {(-hit.rank).toFixed(3)}</p>
+            <p className="break-all text-xs text-slate-500">{hit.repo_url || "未归属仓库"} · {hit.source_ref} · 版本 {hit.content_hash.slice(0, 12)} · 混合分数 {(-hit.rank).toFixed(5)} · 向量 {hit.vector_score?.toFixed(3) ?? "旧记录"}</p>
             <p className="break-all font-mono text-xs text-indigo-700">{hit.citation_id}</p>
             <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-slate-900 p-4 text-sm text-slate-100">{hit.content}</pre>
           </article>)}
