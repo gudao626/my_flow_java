@@ -75,6 +75,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 - 研发周报草稿：按仓库和 UTC 周读取本地已保存的五类报告，最多选 30 条；模型生成进展、风险和下一步，每条必须引用真实来源 ID。支持手动生成和配置仓库后的后台定时生成、状态回看、JSON 下载。自动任务只生成待审核草稿；使用 `ACTION_APPROVAL_KEY` 人工确认后才写入本地知识库。它不代表 GitHub 一周的完整活动。
 - Issue × PR × CI 受控协作图：受约束 Planner 根据输入选择 `pr→ci→observer` 或 `issue→pr→ci→observer`，后端校验节点、依赖和预算后才路由；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
 - 工作流质量评估：历史快照可执行本地确定性审计，输出计划合法性、阶段完成率、版本一致性、Finding 证据引用率和人工复核要求；不重新调用模型、GitHub 或协作图。
+- 工作流运行指标：从最近 100 条快照计算状态分布、平均耗时、模型调用、阶段失败率和待确认数量，支持后端 Agent 的执行治理与故障定位。
 - 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排与 BM25、按仓库管理当前版本、来源/行号/引用 ID；聊天通过 search_knowledge 使用当前仓库范围的证据。
 - 仓库代码证据：按默认分支当前提交列目录，再用同一 SHA 读取单个 UTF-8 文件的有限行；聊天可调用 `list_repo_code` 和 `read_repo_code`，必须在本轮问题里明确仓库 URL。PR 审查还会尝试读取最多两个改动文件在 `head_sha` 上的周边代码；问题引用仍须来自 patch 原文。返回可核对的 GitHub 文件行链接，不克隆仓库、不执行代码。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
@@ -136,6 +137,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | GET /api/workflows | limit、offset；只读工作流历史 |
 | GET /api/workflows/{id} | 工作流快照与阶段结果 |
 | GET /api/workflows/{id}/evaluation | 对已保存快照做确定性质量审计，不重新执行工作流 |
+| GET /api/workflows/metrics | 聚合已保存工作流指标，不重新执行工作流 |
 | POST /api/repo-health | repo_url；采集有限仓库健康快照并尝试保存 |
 | GET /api/repo-health | limit、offset；只读快照历史 |
 | GET /api/repo-health/{id} | 只读单次快照详情 |

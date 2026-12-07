@@ -36,6 +36,12 @@ public class WorkflowController {
         return Result.ok(workflowService.queryPage(limit, offset));
     }
 
+    /** 只统计已保存快照；不执行工作流、不调用模型或 GitHub。 */
+    @GetMapping("/metrics")
+    public Result<WorkflowMetricsVO> metrics() {
+        return Result.ok(workflowService.metrics());
+    }
+
     @GetMapping("/{id}")
     public Result<WorkflowReportVO> getRun(@PathVariable UUID id) {
         return Result.ok(workflowService.getRun(id));

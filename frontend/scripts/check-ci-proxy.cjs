@@ -125,6 +125,10 @@ async function checkWorkflow() {
     const id="11111111-1111-4111-8111-111111111111";
     await route.GET(new Request(`http://localhost/api/local-workflows?run_id=${id}`));
     assert.equal(new URL(calls.at(-1).url).pathname, `/api/workflows/${id}`);
+    await route.GET(new Request("http://localhost/api/local-workflows?action=metrics"));
+    assert.equal(new URL(calls.at(-1).url).pathname, "/api/workflows/metrics");
+    await route.GET(new Request(`http://localhost/api/local-workflows?action=evaluation&run_id=${id}`));
+    assert.equal(new URL(calls.at(-1).url).pathname, `/api/workflows/${id}/evaluation`);
     const beforeDiscovery=calls.length;
     assert.equal((await route.GET(new Request("http://localhost/api/local-workflows?action=ci-jobs"))).status,400);
     assert.equal(calls.length,beforeDiscovery);
@@ -145,7 +149,7 @@ async function checkWorkflow() {
     assert.equal((await post({...body,issue_url:123})).status,400);
     assert.equal(calls.length,withIssueCalls);
     assert.equal(new URL(calls.at(-1).url).pathname,"/api/workflows");
-    console.log("Workflow proxy checks passed: validation, detail, paired inputs, Result unwrap.");
+    console.log("Workflow proxy checks passed: validation, detail, metrics, evaluation, paired inputs, Result unwrap.");
   } finally { global.fetch=originalFetch; }
 }
 

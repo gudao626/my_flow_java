@@ -19,6 +19,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -76,5 +78,64 @@ public class WorkflowServiceImpl implements IWorkflowService {
                                                 Jsons.parse(row.getPayload()),
                                                 WorkflowReportVO.class))
                         .toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public WorkflowMetricsVO metrics() {
+        var rows = records.selectHistory(100, 0);
+        var result = new WorkflowMetricsVO();
+        result.setTotalRuns(records.selectCount(null));
+        result.setSampledRuns(rows.size());
+        if (!rows.isEmpty()) result.setLatestRunAt(rows.get(0).getCreatedAt());
+
+        double duration = 0;
+        double modelCalls = 0;
+        long failedStages = 0;
+        long observedStages = 0;
+        long ready = 0;
+        long partial = 0;
+        long mismatch = 0;
+        long attention = 0;
+        long validRows = 0;
+        Map<String, Long> statuses = new LinkedHashMap<>();
+
+        for (var row : rows) {
+            WorkflowReportVO report;
+            try {
+                report = Jsons.MAPPER.convertValue(Jsons.parse(row.getPayload()), WorkflowReportVO.class);
+            } catch (RuntimeException ex) {
+                // 单条历史损坏不应拖垮整个指标面板；保留 sampled_runs，提醒后续人工修复数据。
+                statuses.merge("corrupt_snapshot", 1L, Long::sum);
+                continue;
+            }
+            validRows++;
+            String status = report.getStatus() == null || report.getStatus().isBlank()
+                    ? row.getStatus() : report.getStatus();
+            statuses.merge(status, 1L, Long::sum);
+            if ("ready_for_human_review".equals(status)) ready++;
+            if ("partial".equals(status)) partial++;
+            if ("evidence_mismatch".equals(status)) mismatch++;
+            if (report.getAttentionItems() != null && !report.getAttentionItems().isEmpty()) attention++;
+            duration += report.getDurationMs();
+            modelCalls += report.getModelCalls();
+            if (report.getSteps() != null) {
+                for (var step : report.getSteps()) {
+                    if ("skipped".equals(step.getStatus())) continue;
+                    observedStages++;
+                    if ("failed".equals(step.getStatus())) failedStages++;
+                }
+            }
+        }
+        result.setReadyRuns(ready);
+        result.setPartialRuns(partial);
+        result.setEvidenceMismatchRuns(mismatch);
+        result.setAttentionRuns(attention);
+        result.setAverageDurationMs(validRows == 0 ? 0 : duration / validRows);
+        result.setAverageModelCalls(validRows == 0 ? 0 : modelCalls / validRows);
+        result.setStageFailureRate(observedStages == 0 ? 0 : (double) failedStages / observedStages);
+        statuses.forEach((status, count) -> result.getStatusBreakdown()
+                .add(new WorkflowMetricsVO.StatusCount(status, count)));
+        return result;
     }
 }

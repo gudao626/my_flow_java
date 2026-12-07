@@ -14,6 +14,7 @@ type Run = {
 };
 type History = { total: number; offset: number; items: Run[] };
 type Evaluation = { run_id: string; evaluated_at: string; overall_status: string; status_reason: string; model_calls: number; duration_ms: number; checks: { name: string; status: string; detail: string; value: number }[]; limitations: string[] };
+type Metrics = { total_runs: number; sampled_runs: number; ready_runs: number; partial_runs: number; evidence_mismatch_runs: number; attention_runs: number; average_duration_ms: number; average_model_calls: number; stage_failure_rate: number; latest_run_at?: string; status_breakdown: { status: string; count: number }[]; limitations: string[] };
 type JobDiscovery = { pr_url: string; head_sha: string; status: string; limitations: string[]; jobs: { job_url: string; run_id: string; job_id: string; name: string; status: string; conclusion: string }[] };
 const names: Record<string,string> = { planner: "规则 Planner", issue_agent: "Issue 分诊节点", pr_agent: "PR 分析节点", ci_agent: "CI 分析节点", observer: "规则 Observer" };
 const labels: Record<string,string> = { partial: "部分结果", evidence_mismatch: "版本不一致", needs_attention: "有待确认事项", ready_for_human_review: "证据已整理，待人工复核" };
@@ -29,11 +30,12 @@ export default function WorkflowPage() {
   const [historyError, setHistoryError] = useState("");
   const [report, setReport] = useState<Run | null>(null); const [history, setHistory] = useState<History | null>(null);
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
+  const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [candidates, setCandidates] = useState<JobDiscovery | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    void requestJson<History>("/api/local-workflows?limit=5&offset=0", { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setHistory(data); })
+    void Promise.all([requestJson<History>("/api/local-workflows?limit=5&offset=0", { signal: controller.signal }), requestJson<Metrics>("/api/local-workflows?action=metrics", { signal: controller.signal })])
+      .then(([historyData, metricsData]) => { if (!controller.signal.aborted) { setHistory(historyData); setMetrics(metricsData); } })
       .catch(() => { if (!controller.signal.aborted) setHistoryError("历史加载失败，请确认后端已重启。"); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
@@ -46,6 +48,7 @@ export default function WorkflowPage() {
   async function loadHistory(offset: number) {
     setHistory(await requestJson<History>(`/api/local-workflows?limit=5&offset=${offset}`)); setHistoryError("");
   }
+  async function loadMetrics() { setMetrics(await requestJson<Metrics>("/api/local-workflows?action=metrics")); }
   function download() {
     if (!report) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json;charset=utf-8"}));
@@ -69,7 +72,8 @@ export default function WorkflowPage() {
       <p className="text-xs text-slate-500">可能调用模型：选填 Issue 最多两次，PR 最多两次，CI 最多两次。先核对 SHA，再决定是否执行 CI 模型。结果返回后显示阶段记录，当前不提供实时流式进度。</p>
     </form>
     {error&&<p role="alert" className="rounded-lg bg-red-50 p-4 text-red-700">{error}</p>}
-    <section className="space-y-3 rounded-2xl border bg-white p-6"><div className="flex justify-between"><h2 className="text-xl font-semibold">工作流历史</h2><button disabled={busy} onClick={()=>void perform(()=>loadHistory(0))} className="text-sm text-indigo-600">刷新历史</button></div>
+    {metrics&&<section className="space-y-3 rounded-2xl border bg-white p-6"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">运行指标</h2><button disabled={busy} onClick={()=>void perform(loadMetrics)} className="text-sm text-indigo-600">刷新指标</button></div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"><article className="rounded-xl bg-indigo-50 p-3"><p className="text-xs text-slate-500">总运行次数</p><p className="text-2xl font-bold">{metrics.total_runs}</p><p className="text-xs text-slate-500">采样 {metrics.sampled_runs} 条</p></article><article className="rounded-xl bg-emerald-50 p-3"><p className="text-xs text-slate-500">待人工复核</p><p className="text-2xl font-bold">{metrics.ready_runs}</p></article><article className="rounded-xl bg-amber-50 p-3"><p className="text-xs text-slate-500">有待确认</p><p className="text-2xl font-bold">{metrics.attention_runs}</p></article><article className="rounded-xl bg-slate-100 p-3"><p className="text-xs text-slate-500">平均耗时</p><p className="text-2xl font-bold">{(metrics.average_duration_ms/1000).toFixed(1)}s</p></article><article className="rounded-xl bg-red-50 p-3"><p className="text-xs text-slate-500">阶段失败率</p><p className="text-2xl font-bold">{(metrics.stage_failure_rate*100).toFixed(1)}%</p></article></div><p className="text-xs text-slate-500">仅统计最近 100 条工作流快照；指标用于执行治理，不代表模型正确率或合并许可。</p></section>}
+    <section className="space-y-3 rounded-2xl border bg-white p-6"><div className="flex justify-between"><h2 className="text-xl font-semibold">工作流历史</h2><button disabled={busy} onClick={()=>void perform(async()=>{await loadHistory(0);await loadMetrics();})} className="text-sm text-indigo-600">刷新历史</button></div>
       {historyError&&<p role="alert" className="text-sm text-amber-700">{historyError}</p>}{history?.items.length===0&&<p className="text-sm text-slate-500">暂无记录。</p>}
       {history?.items.map(item=><button key={item.run_id} disabled={busy} className="block w-full space-y-1 rounded-xl border p-3 text-left" onClick={()=>void perform(async()=>{setReport(null);setEvaluation(null);setReport(await requestJson<Run>(`/api/local-workflows?run_id=${item.run_id}`));})}><span className="block break-all text-sm">{item.pr_url}</span><span className="text-xs text-slate-500">{new Date(item.created_at).toLocaleString()} · {labels[item.status]??item.status}</span></button>)}
       {history&&<div className="flex gap-4 text-sm"><button disabled={busy||history.offset===0} onClick={()=>void perform(()=>loadHistory(Math.max(0,history.offset-5)))}>上一页</button><span>共 {history.total} 条</span><button disabled={busy||history.offset+5>=history.total} onClick={()=>void perform(()=>loadHistory(history.offset+5))}>下一页</button></div>}

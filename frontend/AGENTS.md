@@ -116,6 +116,11 @@ For a saved workflow detail, `/workflows` exposes a “规则评估” action. I
 `GET /api/workflows/{id}/evaluation`. This endpoint is read-only and deterministic:
 it never re-runs the graph or calls GitHub/model APIs.
 
+The workflow page also requests `/api/local-workflows?action=metrics` for the
+read-only execution dashboard. Metrics are computed from the latest bounded
+workflow history sample and must be labeled as operational indicators, not model
+accuracy or merge approval.
+
 `/knowledge` uses the fixed `/api/local-knowledge` proxy for document import,
 paginated metadata/details and lexical search. File reading happens in the browser;
 the backend receives user-provided text, never a server filesystem path or URL to fetch.

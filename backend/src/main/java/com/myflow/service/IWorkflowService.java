@@ -13,4 +13,6 @@ public interface IWorkflowService {
     WorkflowReportVO getRun(UUID id);
 
     PageVO<WorkflowReportVO> queryPage(int limit, int offset);
+
+    WorkflowMetricsVO metrics();
 }

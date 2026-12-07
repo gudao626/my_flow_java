@@ -1401,3 +1401,49 @@ WorkflowController
 3. 阅读 `WorkflowEvaluationService.validPlan`：解释为什么计划里即使出现了 `observer`，仍必须检查 `pr_agent` 在它之前；再解释为什么 `ready_for_human_review` 不是自动合并许可。
 
 面试表述：我为协作图增加了基于持久化快照的确定性质量审计，把计划合法性、阶段完成率、SHA 一致性和证据引用完整性拆成可解释检查项；评估接口只读，不重复调用上游，避免刷新历史造成副作用。它衡量执行与证据完整性，不冒充模型准确率或合并决策。
+
+## 36. 工作流运行指标：从单次报告到 Agent 运行治理
+
+### 36.1 为什么这是下一步
+
+单次工作流报告能解释一次 PR/CI 分析，但后端服务还需要回答“最近运行是否变慢”“哪些阶段经常失败”“模型调用成本是否上升”。因此新增运行指标接口和前端指标卡片，把 `workflow_runs.payload` 中已有的快照转成运营视图，不引入新的模型调用，也不改变协作图路由。
+
+### 36.2 指标计算链路
+
+```text
+打开 /workflows
+  → 并行请求历史列表和 /api/local-workflows?action=metrics
+  → GET /api/workflows/metrics
+  → WorkflowServiceImpl.metrics()
+  → MySQL workflow_runs 最近 100 条记录
+  → 解析 WorkflowReportVO 并聚合
+  → WorkflowMetricsVO 返回前端卡片
+```
+
+当前指标包括：
+
+- `total_runs`：数据库中工作流总数。
+- `sampled_runs`：用于计算的最近 100 条快照数，避免历史无限增长导致一次请求读取全部 payload。
+- `ready_runs`、`partial_runs`、`evidence_mismatch_runs`：按报告状态统计。
+- `attention_runs`：包含 Observer 待确认项的运行数。
+- `average_duration_ms`、`average_model_calls`：最近样本的平均耗时与模型调用次数。
+- `stage_failure_rate`：非跳过阶段中失败阶段的比例。
+
+### 36.3 为什么不直接在数据库保存“总分”
+
+这些指标是从报告快照派生的视图，当前不单独保存分数，避免报告修复或字段升级后出现旧分数与正文不一致。接口每次读取最近样本重新计算，结果可解释；以后数据量变大，可以将阶段事件拆表或使用定时聚合表，但必须保留采样范围和统计时间。
+
+### 36.4 代码分工
+
+- `WorkflowMetricsVO` 定义稳定的 snake_case 返回结构和边界说明。
+- `IWorkflowService.metrics()` 保持黑马点评式的 Service 接口分层。
+- `WorkflowServiceImpl.metrics()` 只读 Mapper，按 `WorkflowReportVO` 的既有字段聚合，不调用 `CollaborationGraph`。
+- `WorkflowController` 提供 `/api/workflows/metrics`；前端代理和 `/workflows` 页面负责展示。
+
+### 36.5 小练习（不用写测试）
+
+1. 打开 `/workflows`，先观察“总运行次数”和“采样条数”的区别；解释为什么总数可能大于 100。
+2. 找到 `WorkflowServiceImpl.metrics()` 中跳过 `skipped` 阶段的代码，说明为什么跳过阶段不应该被计入失败率分母。
+3. 手动访问 `/api/local-workflows?action=metrics`，再刷新页面，观察它不会新增工作流记录，也不会触发模型调用。
+
+面试表述：我在 Agent 协作图之上增加了只读运行治理指标，从 MySQL 历史快照聚合状态、耗时、模型调用和阶段失败率，并在前端提供运行概览；通过固定采样上限控制查询成本，同时明确指标不等于模型准确率或合并决策。
