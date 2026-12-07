@@ -1312,3 +1312,92 @@ POST /api/reviews
 打开 `ReviewCodeContextCollector.enrich`，找出从 `@@` 取新版行号的位置，再到 `ReviewAnalyzer.validateReport` 找 `patch.asText().contains(finding.getEvidence())`。用自己的话回答：若某一段风险文字只出现在补充读取的源文件中、没有出现在 PR patch 中，为什么模型即使输出了这条 finding，最终也会被拒绝？随后在 `/pr-review` 查看历史报告的“改动文件的周边代码”区域；旧报告显示缺少字段属于预期现象。
 
 面试可表述：我把提交固定的 GitHub 文件读取接进 PR 审查，基于 diff hunk 定位有限周边代码，并使用 PR head SHA 防止把默认分支当成改动版本；辅助采集失败降级、保存来源元数据、维持 patch 原文引用校验。当前只尝试最多两个文件，不提供全仓库调用图或跨文件语义验证。
+
+## 34. 受约束动态 Planner：让协作图按计划路由
+
+### 34.1 这一步解决什么问题
+
+原来的 `CollaborationGraph` 只有一个固定判断：有 Issue 就走 `issue_agent`，没有就直接走 `pr_agent`。节点顺序和输入绑定在图的条件边里，计划无法作为报告数据被解释，也没有集中校验“允许哪些节点、依赖是否正确、预算是否超限”。本步骤增加 `PlannerPolicy`，输出结构化的节点计划，再由图根据计划路由。
+
+当前请求的合法计划只有两种：
+
+```text
+没有 Issue：pr_agent → ci_agent → observer
+有 Issue：issue_agent → pr_agent → ci_agent → observer
+```
+
+这称为“受约束动态规划”：输入会改变路线，但后端不允许模型或外部参数自由添加节点。PR 和 Job 是接口必需证据，所以不能被计划跳过；Issue 是可选阶段。
+
+### 34.2 代码调用链
+
+```text
+WorkflowController
+  → WorkflowServiceImpl
+  → CollaborationGraph.run
+  → planner 节点：PlannerPolicy.create + validate
+  → LangGraph 条件边读取 next_node
+  → issue_agent（可选）→ pr_agent → ci_agent → observer
+  → WorkflowReportVO 保存 plan、planned_nodes、planner_mode
+```
+
+`PlannerPolicy` 返回三部分数据：机器可执行的 `plannedNodes`，页面可读的 `plan` 描述，以及 `plannerMode`（`pr_ci`、`issue_pr_ci` 或 `fixed_fallback`）。图内部的 `next_node` 放在 LangGraph 状态的 `context` 中，和对外报告分开；因此节点执行后不会因为 VO 序列化而丢失路由字段，最终报告也不会暴露内部跳转状态。
+
+### 34.3 校验和降级
+
+校验器检查：节点只能来自注册集合；`pr_agent` 必须在 `ci_agent` 之前；`ci_agent` 必须在 `observer` 之前；提供 Issue 时必须包含 `issue_agent`；不能超过 5 个节点；PR、Job 不能为空。校验失败时使用 `fixedFallback`，报告将 Planner 标记为 `fallback` 并写入 `planner_warnings`，业务图仍走安全路线。阶段失败的原有策略不变：Issue 失败继续 PR，PR 失败跳过 CI，Observer 仍整理部分结果。
+
+这里没有让 LLM 直接生成节点计划。原因是当前只有两条合法路线，确定性规则更容易保证依赖、成本和安全；未来增加仓库健康、知识检索或人工确认节点时，可以让模型输出同样结构的 JSON，再把它交给 `PlannerPolicy.validate`，不能绕过校验器。
+
+### 34.4 前端和面试表达
+
+`/workflows` 在结果中展示 Planner 模式、节点序列和降级警告。历史旧记录没有这些字段时显示兼容文本。你可以这样回答面试官：
+
+> 我没有让模型直接控制 LangGraph 的任意边，而是把 Planner 输出限制在白名单节点和固定依赖中。后端先验证输入、顺序和最大预算，再把 `next_node` 写入运行状态；图只执行通过验证的计划。计划无效时回退固定路线，阶段失败仍由 Observer 汇总，避免一次模型输出让工作流失控。
+
+### 34.5 小练习（不用写测试）
+
+打开 `PlannerPolicy.create` 和 `validate`，分别回答：不填写 Issue 时为什么没有 `issue_agent`？为什么即使用户提供了 Job 链接，`ci_agent` 也不能被计划删除？再打开 `CollaborationGraph.plan`，找到 `next_node` 写入状态的位置，解释它和 `WorkflowReportVO.plan` 的区别。最后在 `/workflows` 查看一次有 Issue 和一次没有 Issue 的历史，比较 `planner_mode` 与 `planned_nodes`。
+
+## 35. 工作流质量评估：把一次运行变成可解释指标
+
+### 35.1 为什么需要这一步
+
+前面的协作图已经能执行并保存 `workflow_runs` 快照，但“保存成功”不等于“这次运行的证据完整”。例如：计划可能缺少 `ci_agent`，某个阶段可能失败，PR 与 Job 的 SHA 可能没有匹配，Finding 也可能没有文件名或 patch 证据。若直接用一个总分，会掩盖具体缺口，也容易被误解为模型正确率。
+
+因此新增的是**确定性规则审计**：输入是已经保存的 `WorkflowReportVO`，输出是一组带状态和值的检查项。它不再调用模型、GitHub 或 LangGraph4j，所以刷新页面不会产生新的模型费用，也不会改变历史快照。
+
+### 35.2 调用链
+
+```text
+浏览器点击“规则评估”
+  → Next.js /api/local-workflows?action=evaluation&run_id=...
+  → Java WorkflowController
+  → IWorkflowService.getRun(id) 读取 workflow_runs 快照
+  → WorkflowEvaluationService.evaluate(report)
+  → WorkflowEvaluationVO 返回检查项
+```
+
+`WorkflowEvaluationService` 当前输出五项：
+
+- `plan_valid`：节点是否来自白名单、顺序是否为 PR→CI→Observer、Issue 输入是否与 `issue_agent` 一致、计划长度是否一致。
+- `stage_completion_rate`：已完成阶段数 / 未跳过阶段数；跳过阶段不被伪装成完成。
+- `version_consistent`：保存的 `version_assessment` 是否为 `matched`。
+- `finding_citation_rate`：PR Finding 中同时有文件名和 evidence 的比例；没有 Finding 时按 1 处理，表示“不适用”而不是失败。
+- `human_review_required`：存在 `attention_items` 或工作流状态不是 `ready_for_human_review` 时，明确要求人工复核。
+
+`overall_status` 只有两个含义：`needs_review` 表示至少有规则缺口；`ready_for_human_review` 表示完整性检查通过，但仍然必须由人审查。它不会返回“可以合并”，也不会评价模型解释的语义正确性。
+
+### 35.3 代码怎么分工
+
+- `WorkflowEvaluationVO` 是前端稳定消费的响应结构，使用 snake_case JSON，并携带限制说明。
+- `WorkflowEvaluationService` 只做纯内存计算，旧报告的 `planned_nodes`、`steps`、`findings` 为空时按兼容分支处理。
+- `WorkflowController` 的新 GET 接口先通过 `workflowService.getRun` 读取快照，再交给评估服务，不复用 POST 运行入口。
+- Next.js route 只校验 UUID 并转发，页面在报告详情中展示评估卡片；下载原始 JSON 的行为不变。
+
+### 35.4 小练习（不用写测试）
+
+1. 启动后端和前端，打开 `/workflows`，从历史中点开一条已保存记录，点击“规则评估”，逐项对照报告里的 `planned_nodes`、`steps`、`version_assessment` 和 Finding。
+2. 直接在浏览器访问 `/api/local-workflows?action=evaluation&run_id=你的UUID`，观察返回外层是否已由前端代理拆成 Java 的 `data` 内容。
+3. 阅读 `WorkflowEvaluationService.validPlan`：解释为什么计划里即使出现了 `observer`，仍必须检查 `pr_agent` 在它之前；再解释为什么 `ready_for_human_review` 不是自动合并许可。
+
+面试表述：我为协作图增加了基于持久化快照的确定性质量审计，把计划合法性、阶段完成率、SHA 一致性和证据引用完整性拆成可解释检查项；评估接口只读，不重复调用上游，避免刷新历史造成副作用。它衡量执行与证据完整性，不冒充模型准确率或合并决策。

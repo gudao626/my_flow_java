@@ -67,6 +67,8 @@ class CollaborationGraphTest {
         Assertions.assertEquals("matched", result.getVersionAssessment());
         Assertions.assertEquals("ready_for_human_review", result.getStatus());
         Assertions.assertEquals("not_assessed", result.getMergeReadiness());
+        Assertions.assertEquals("pr_ci", result.getPlannerMode());
+        Assertions.assertEquals(List.of("pr_agent", "ci_agent", "observer"), result.getPlannedNodes());
         Assertions.assertEquals(1, result.getModelCalls());
         verify(collector, times(1)).collect(anyString());
         verify(diagnoses, times(1)).diagnoseEvidence(any());
@@ -163,6 +165,8 @@ class CollaborationGraphTest {
                 result.getSteps().stream().map(WorkflowReportVO.Step::getNode).toList());
         Assertions.assertEquals("https://github.com/o/r/issues/4", result.getIssueUrl());
         Assertions.assertEquals(2, result.getModelCalls());
+        Assertions.assertEquals("issue_pr_ci", result.getPlannerMode());
+        Assertions.assertEquals(List.of("issue_agent", "pr_agent", "ci_agent", "observer"), result.getPlannedNodes());
         Assertions.assertTrue(result.getAttentionItems().stream().anyMatch(x -> x.contains("关联")));
     }
 

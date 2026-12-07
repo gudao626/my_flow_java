@@ -92,13 +92,14 @@ src/
 ## Contributing
 
 `/workflows` uses `/api/local-workflows` for the controlled optional Issue + PR + CI graph.
+Display `planner_mode`, `planned_nodes` and `planner_warnings` when present; old reports may not contain these fields. The Planner is constrained by the backend and is not autonomous model planning.
 `/repo-health` uses `/api/local-repo-health` for bounded GitHub repository snapshots. Show sample counts and pagination limits, keep partial warnings, and never imply sample counts are repository totals. History GET only reads saved MySQL snapshots; a save failure must leave the current downloadable report visible.
 `/action-drafts` displays exact pending Issue comment text and target before explicit human confirmation. The approval key stays only in component state and is sent solely on confirm. Never auto-confirm, retry confirm, or present `unknown` as a failed write; GitHub may already contain the comment. Agent tools may create local drafts but cannot publish.
 `/project-memories` manages pending, approved and revoked per-repository notes through `/api/local-project-memories`. Approval key stays in component state, is never placed in a URL, and is sent only on approve/revoke. Search only approved memories for the selected repository; show source references and never present a memory as live GitHub evidence.
 `/agent-lab` execution details display memory_status, memory_repo_url and memory_ids when present. Old records may lack these fields. A matched memory only says approved historical notes were preloaded; it never proves that current GitHub facts are correct.
 `/weekly-reports` reads saved local reports for one repository and UTC week. Keep report generation separate from explicit knowledge publication, show source IDs and historical-data limitations, and preserve an unsaved generated report for local download. Show backend schedule status and allow a key-protected manual trigger for the previous UTC week; configured schedules run in Java, not in the browser. Keep the approval key only in component state and send it only on publish or trigger. The page does not fetch live GitHub data.
 `/agent-lab` also displays optional context budget metrics from the execution summary. They count serialized message characters, dropped session-history messages and truncated tool bodies, not exact model tokens or all request bytes. Old records may lack these fields.
-Planner and Observer are deterministic rules; Issue/PR/CI nodes reuse existing model analyses.
+PlannerPolicy and Observer are deterministic rules; Issue/PR/CI nodes reuse existing model analyses. PlannerPolicy validates allowed nodes, dependencies and budget before routing.
 Issue URL is optional and must be same repo; never imply user-supplied Issue is verified as
 associated with the PR. Issue failure does not prevent PR analysis.
 Show partial results, failed/skipped stages, version assessment, save status and explicit
@@ -109,6 +110,11 @@ The workflow page can query bounded Actions Job candidates by PR URL via GET
 `/api/local-workflows?action=ci-jobs&pr_url=...`; show availability and limitations,
 let the user select a Job, and keep manual Job URL entry. Discovery does not call a model
 or run the graph. A candidate is not proof that all required checks are covered.
+
+For a saved workflow detail, `/workflows` exposes a “规则评估” action. It calls
+`/api/local-workflows?action=evaluation&run_id=...`, which proxies
+`GET /api/workflows/{id}/evaluation`. This endpoint is read-only and deterministic:
+it never re-runs the graph or calls GitHub/model APIs.
 
 `/knowledge` uses the fixed `/api/local-knowledge` proxy for document import,
 paginated metadata/details and lexical search. File reading happens in the browser;

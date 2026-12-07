@@ -17,6 +17,7 @@ import java.util.UUID;
 @RequestMapping("/api/workflows")
 public class WorkflowController {
     private final IWorkflowService workflowService;
+    private final com.myflow.service.WorkflowEvaluationService evaluationService;
 
     @GetMapping("/ci-jobs")
     public Result<CiJobDiscoveryVO> discoverJobs(@RequestParam("pr_url") String prUrl) {
@@ -38,5 +39,11 @@ public class WorkflowController {
     @GetMapping("/{id}")
     public Result<WorkflowReportVO> getRun(@PathVariable UUID id) {
         return Result.ok(workflowService.getRun(id));
+    }
+
+    /** 只审计已保存快照；不重新执行工作流或调用上游服务。 */
+    @GetMapping("/{id}/evaluation")
+    public Result<WorkflowEvaluationVO> evaluate(@PathVariable UUID id) {
+        return Result.ok(evaluationService.evaluate(workflowService.getRun(id)));
     }
 }

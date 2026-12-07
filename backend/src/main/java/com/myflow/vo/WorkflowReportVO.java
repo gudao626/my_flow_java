@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 
 import lombok.Data;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.*;
 
@@ -20,6 +21,12 @@ public class WorkflowReportVO {
     private boolean reportSaved;
     private List<String> warnings = new ArrayList<>();
     private List<String> plan = new ArrayList<>();
+    private List<String> plannedNodes = new ArrayList<>();
+    private String plannerMode = "fixed_fallback";
+    private List<String> plannerWarnings = new ArrayList<>();
+    /** 图内部路由字段，不写入工作流历史报告。 */
+    @JsonIgnore
+    private transient String nextNode;
     private List<Step> steps = new ArrayList<>();
     private ReviewReportVO review;
     private IssueTriageVO issue;
@@ -34,7 +41,7 @@ public class WorkflowReportVO {
     private List<String> attentionItems = new ArrayList<>();
     private List<String> limitations =
             List.of(
-                    "固定计划、串行执行的协作图；Planner/Observer 为程序规则，不是自主规划模型。",
+                    "Planner 在有限节点集合和依赖顺序内动态选择路线；Observer 为程序规则，不是自主规划模型。",
                     "Issue 由用户提供链接；同仓库不证明该 Issue 与 PR 存在 GitHub 关联或需求已实现。",
                     "只核对提供的单个 Job 与 PR head SHA；同 SHA 不证明该 Job 属于此 PR 或覆盖全部必需检查。",
                     "结果来自有界证据和不同时间的查询，不是原子快照；不自动修复、重跑 CI 或合并 PR。",

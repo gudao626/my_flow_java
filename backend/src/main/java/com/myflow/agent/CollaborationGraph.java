@@ -58,24 +58,29 @@ public class CollaborationGraph {
                                 "observer",
                                 (AgentState s) -> CompletableFuture.completedFuture(observe(s)))
                         .addEdge(START, "planner")
-                        // 有 Issue 才运行分诊；Issue 失败仍继续审查 PR，保留部分结果。
+                        // Planner 已经校验节点顺序；图只按照它给出的下一节点路由。
                         .addConditionalEdges(
                                 "planner",
                                 s ->
                                         CompletableFuture.completedFuture(
-                                                read(s).getIssueUrl() == null
-                                                        ? "without_issue"
-                                                        : "with_issue"),
+                                                "issue_agent".equals(read(s).getNextNode())
+                                                        ? "with_issue" : "without_issue"),
                                 Map.of("without_issue", "pr_agent", "with_issue", "issue_agent"))
-                        .addEdge("issue_agent", "pr_agent")
+                        .addConditionalEdges(
+                                "issue_agent",
+                                s -> CompletableFuture.completedFuture(read(s).getNextNode()),
+                                Map.of("pr_agent", "pr_agent", "observer", "observer"))
                         // PR 失败时直接汇总部分结果，不继续消耗 CI 分析费用。
                         .addConditionalEdges(
                                 "pr_agent",
                                 s ->
                                         CompletableFuture.completedFuture(
-                                                read(s).getReview() == null ? "stop" : "continue"),
+                                                "ci_agent".equals(read(s).getNextNode()) ? "continue" : "stop"),
                                 Map.of("stop", "observer", "continue", "ci_agent"))
-                        .addEdge("ci_agent", "observer")
+                        .addConditionalEdges(
+                                "ci_agent",
+                                s -> CompletableFuture.completedFuture(read(s).getNextNode()),
+                                Map.of("observer", "observer"))
                         .addEdge("observer", END)
                         .compile(CompileConfig.builder().recursionLimit(10).build());
     }
@@ -111,13 +116,22 @@ public class CollaborationGraph {
 
     private Map<String, Object> plan(AgentState state) {
         var r = read(state);
-        var plan = new ArrayList<String>();
-        if (r.getIssueUrl() != null) plan.add("分诊用户指定的 Issue，核对需求背景和证据缺口");
-        plan.add("审查 PR 差异与 CI 检查");
-        plan.add("采集指定 Job 并核对提交 SHA；一致时诊断日志");
-        plan.add("Observer 汇总缺口，保留人工判断");
-        r.setPlan(plan);
-        step(r, "planner", "completed", System.nanoTime(), null, "固定计划已生成，不调用模型。");
+        long start = System.nanoTime();
+        PlannerPolicy.Decision decision;
+        try {
+            decision = PlannerPolicy.create(r.getIssueUrl(), r.getPrUrl(), r.getJobUrl());
+            r.setPlannerMode(decision.mode());
+            step(r, "planner", "completed", start, null,
+                    "受约束 Planner 已生成并校验计划；不允许未知节点或超出调用预算。");
+        } catch (RuntimeException e) {
+            decision = PlannerPolicy.fixedFallback(r.getIssueUrl());
+            r.setPlannerMode(decision.mode());
+            r.getPlannerWarnings().add("Planner 计划未通过校验，已回退安全固定路线。");
+            step(r, "planner", "fallback", start, null, "计划校验失败，使用安全固定路线。");
+        }
+        r.setPlannedNodes(decision.nodes());
+        r.setPlan(decision.descriptions());
+        r.setNextNode(decision.nodes().get(0));
         return write(r);
     }
 
@@ -133,6 +147,7 @@ public class CollaborationGraph {
         } catch (RuntimeException e) {
             failed(r, "issue_agent", start, e);
         }
+        r.setNextNode("pr_agent");
         return write(r);
     }
 
@@ -148,6 +163,7 @@ public class CollaborationGraph {
             failed(r, "pr_agent", start, e);
             step(r, "ci_agent", "skipped", System.nanoTime(), null, "PR 分析失败，图将直接进入 Observer。");
         }
+        r.setNextNode(r.getReview() == null ? "observer" : "ci_agent");
         return write(r);
     }
 
@@ -177,6 +193,7 @@ public class CollaborationGraph {
         } catch (RuntimeException e) {
             failed(r, "ci_agent", start, e);
         }
+        r.setNextNode("observer");
         return write(r);
     }
 
@@ -246,16 +263,21 @@ public class CollaborationGraph {
                         ? "有限证据已整理，请人工复核；未评估是否可合并。"
                         : "存在失败阶段或待确认事项，请结合子报告核验；未评估是否可合并。");
         step(r, "observer", "completed", start, null, "规则核验已完成，不调用模型，不授权合并。");
+        r.setNextNode(null);
         return write(r);
     }
 
     private static WorkflowReportVO read(AgentState state) {
-        return Jsons.MAPPER.convertValue(state.context().get("report"), WorkflowReportVO.class);
+        var report = Jsons.MAPPER.convertValue(state.context().get("report"), WorkflowReportVO.class);
+        // next_node 是图内部路由状态，和对外报告分开保存，避免序列化过滤后丢失路由。
+        report.setNextNode(state.context().path("next_node").asText(null));
+        return report;
     }
 
     private static Map<String, Object> write(WorkflowReportVO report) {
         var context = Jsons.obj();
         context.set("report", Jsons.MAPPER.valueToTree(report));
+        context.put("next_node", report.getNextNode());
         return Map.of("context", context);
     }
 
