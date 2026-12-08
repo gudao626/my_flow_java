@@ -126,6 +126,22 @@ read-only execution dashboard. Metrics are computed from the latest bounded
 workflow history sample and must be labeled as operational indicators, not model
 accuracy or merge approval.
 
+The `/runtime` page is the MCP / Skill Runtime workbench. It discovers tools from
+`/api/local-runtime?action=tools` and backend-defined skills from
+`/api/local-runtime?action=skills`, then proxies calls to the local Java runtime.
+Keep tool arguments as JSON objects, display `failed` and `timeout` as execution
+states, and do not imply that a local adapter is a remote or stdio MCP server.
+Skill runs must show the selected execution mode and per-call results; the backend
+enforces the allowlist, call budget and timeout, so the browser must not invent
+additional tool permissions.
+
+The asynchronous workflow path uses `/api/local-agent-runs` and may report
+`execution_mode=parallel_scheduler`. The backend scheduler runs independent Issue
+and PR tasks concurrently, waits for PR before CI, and lets Observer summarize
+partial failures. The UI should render this as progress/diagnostics, never as an
+automatic merge approval. The legacy `/api/local-workflows` path remains the
+serial LangGraph compatibility path.
+
 `/knowledge` uses the fixed `/api/local-knowledge` proxy for document import,
 paginated metadata/details and lexical search. File reading happens in the browser;
 the backend receives user-provided text, never a server filesystem path or URL to fetch.

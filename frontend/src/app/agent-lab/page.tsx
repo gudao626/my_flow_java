@@ -86,6 +86,7 @@ export default function AgentLab() {
           <Link href="/action-drafts" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 Issue 评论安全草稿 →</Link>
           <Link href="/project-memories" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入项目长期记忆 →</Link>
           <Link href="/agent-trace" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 SSE 运行轨迹 →</Link>
+          <Link href="/runtime" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 MCP / Skill Runtime →</Link>
         </header>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">{error}</p>}
         <div className="grid gap-6 lg:grid-cols-2">

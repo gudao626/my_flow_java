@@ -1568,3 +1568,119 @@ POST /api/agent-runs/chat 或 /workflow
 1. 启动后端和前端，打开 `/agent-trace`，执行一次 Chat，观察事件顺序并指出哪条是 AgentRun 事件、哪几条是 TaskRun 事件。
 2. 点击“读取持久化详情”，把页面中的 `agent_run_id` 与 MySQL 的 `agent_runs`、`task_runs`、`run_events` 三张表对应起来。
 3. 阅读 `AgentRunController.events`，解释为什么既支持 `after_seq` 又支持 `Last-Event-ID`，以及为什么不能把 SSE 接口当成普通 JSON 接口代理。
+
+## 39. MCP、Skill Runtime 与并行任务调度
+
+这一阶段把项目从“只能由固定页面触发工具”提升为“工具可发现、能力可组合、任务可并行观察”的 Agent 后端。三者的边界要先分清：
+
+| 概念 | 在本项目中的职责 | 面试时的准确说法 |
+|---|---|---|
+| MCP Runtime | 暴露工具目录并执行一次工具调用 | 本地 HTTP MCP 风格适配器，复用既有 ToolRegistry |
+| Skill Runtime | 用后端策略组合多个工具 | 白名单、调用预算、超时和串行/并行模式组成的受控能力包 |
+| ParallelTaskScheduler | 执行有依赖关系的任务图 | 进程内有界 DAG 调度器，不是分布式消息队列 |
+
+### 39.1 MCP 请求如何进入已有工具
+
+浏览器在 `/runtime` 页面发起请求时，Next.js 只做代理，不掌握 GitHub Token，也不直接调用工具：
+
+```text
+GET  /api/local-runtime?action=tools
+  → GET /api/mcp/tools
+  → McpController.tools
+  → McpRuntimeService.listTools
+  → ToolRegistry.listDefinitions
+
+POST /api/local-runtime  { action: "mcp_call", name, arguments }
+  → POST /api/mcp/tools/call
+  → McpController.call
+  → McpRuntimeService.call
+  → ToolRegistry.execute
+  → GitHub/知识库等既有工具
+```
+
+`McpRuntimeService.listTools()` 把 ToolRegistry 中的 OpenAI function definition 映射为 MCP 风格的 `name`、`description` 和 `input_schema`。因此工具定义只有一个来源，不会出现“聊天能调用、MCP 目录却忘记注册”的双份配置。
+
+`McpRuntimeService.call()` 先检查工具名称和参数必须是 JSON object，再构造内部的 `FunctionCall` 交给 `ToolRegistry.execute`。工具本身仍在 ToolRegistry 中完成 URL 校验、仓库范围注入、GitHub Token 使用和错误分类。MCP 层只是协议适配，不绕过原有安全边界。已知工具执行异常会转换成结构化的 `failed` 结果；未知工具或参数形状错误则直接返回业务错误。
+
+这里故意称为“本地 HTTP MCP 风格适配器”，而不是完整 MCP Server：目前没有 stdio transport、远程 session、外部 MCP 客户端握手或跨进程工具进程管理。面试时应主动说出这个边界，反而能体现工程判断。
+
+### 39.2 Skill Runtime 为什么不是简单的 `for` 循环
+
+`SkillDefinition` 是后端可审计的能力策略，包含：
+
+- `allowedTools`：技能可以调用的工具白名单；
+- `maxCalls`：一次技能运行最多多少次工具调用；
+- `timeoutMs`：每个工具任务的时间预算；串行调用也会通过有界 Future 超时，避免单个上游请求无限占用线程；
+- `parallelAllowed`：该技能是否允许把独立调用并发执行。
+
+当前内置三个示例技能：`github-pr-evidence`、`ci-diagnosis`、`repository-research`。请求进入 `SkillRuntimeService.run()` 后，顺序是：
+
+1. 检查技能名称是否存在；
+2. 检查调用数量是否超过预算；
+3. 检查每一个工具是否在白名单中；
+4. 根据技能策略选择串行调用或 `ParallelTaskScheduler`；
+5. 将每次调用的工具名、状态、耗时和错误类别汇总为 `SkillRunVO`。
+
+这层约束很重要：模型可以提出“我想调用什么”，但不能通过提示词临时增加工具权限、把 CI 技能改成任意写 GitHub 的技能，或无限循环调用工具。浏览器也只能提交调用参数，最终权限判断仍在 Java 后端。
+
+### 39.3 DAG 调度器如何实现并行与依赖
+
+核心代码在 `runtime/ParallelTaskScheduler.java`。每个 `TaskSpec` 包含任务名、依赖集合、失败依赖是否允许继续，以及真正的 action。调度器采用“就绪层”算法：
+
+```text
+未完成任务
+  → 找出所有依赖已 completed 的任务
+  → 同一层用 agentRunExecutor 并发提交
+  → 等待这一层全部结束并记录 TaskResult
+  → 重新计算下一层
+```
+
+以异步协作图为例：
+
+```text
+issue_agent ─────┐
+                 ├─ observer（允许读取部分失败结果）
+pr_agent ─ ci_agent ┘
+```
+
+`issue_agent` 和 `pr_agent` 没有相互依赖，可以同时采集证据；`ci_agent` 的 `dependencies` 是 `pr_agent`，所以必须等 PR 阶段完成。若 PR 失败，CI 会得到 `skipped`，不会拿不完整的 PR 证据继续调用 CI 模型；Observer 设置 `allowFailedDependencies=true`，仍可把已有 Issue、PR 和 CI 状态汇总成部分报告。
+
+每个任务都经过 `CompletableFuture.supplyAsync(..., agentRunExecutor).orTimeout(...)`。Skill 的串行分支也使用同一个有界 Executor 和 `orTimeout`，因此不会因为 CI 工具卡住而无限阻塞。超时会变成 `failed/timeout`，业务异常会保留 HTTP 状态与固定 `error_kind`，普通异常归类为 `unclassified`。任务名重复、依赖不存在和循环依赖会在调度前拒绝。这样做比直接 `CompletableFuture.allOf` 更适合研发工作流，因为它能表达“哪些可以并行”和“失败后哪些必须跳过”。
+
+调度器使用 `AgentAsyncConfig` 提供的有界线程池（核心 4、最大 16、队列 100），不会为每个请求无限创建线程。它仍然是单 JVM 内存中的调度：重启会丢失未完成任务，多实例之间也不会共享队列。生产版需要 Redis/Kafka、任务幂等键、重试策略、分布式锁和持久化状态机。
+
+### 39.4 两条工作流入口为什么保留
+
+`WorkflowServiceImpl.startAsync()` 是新工作台入口：
+
+```text
+POST /api/agent-runs/workflow
+  → startAsync
+  → runWithTrace(request, agentRunId, true)
+  → CollaborationGraph.runParallel
+  → ParallelTaskScheduler
+  → TraceService 写 AgentRun/WorkflowRun/TaskRun/SSE
+```
+
+原有同步 `POST /api/workflows` 仍调用 `CollaborationGraph.run()`，保持串行 LangGraph4j 图和旧脚本兼容。两条入口复用同一套 Issue、PR、CI Service 与 Observer 规则，不会因为增加并行路径而复制业务逻辑。报告中的 `execution_mode` 用来区分 `serial_graph` 和 `parallel_scheduler`，面试演示时可以直接展示这个字段。
+
+`runParallel()` 仍然先执行 `PlannerPolicy` 的确定性校验，再构造任务 DAG；它不是让大模型返回任意节点名，也不是自动发现所有 CI。并行只是已经通过后端规则验证的局部优化，证据版本核验、引用校验和 `merge_readiness=not_assessed` 规则仍然有效。
+
+### 39.5 运行与阅读顺序
+
+1. 启动 Java 后端和 Next.js 前端，打开 `http://localhost:3000/runtime`，先点击“发现 MCP 工具”和“发现 Skills”。
+2. 选择 `get_utc_time`，参数 `{}`，执行一次 MCP 调用，观察 `status` 和 `duration_ms`。再尝试把工具名改成不存在的值，理解后端为何拒绝。
+3. 选择 `repository-research`，提交两个允许的知识库工具调用，打开返回的 `execution_mode` 和每个 `results`，比较串行与并行技能的差别。
+4. 打开 `/agent-trace` 执行异步工作流，查看 `execution_mode=parallel_scheduler`、Issue/PR 的 `task_started` 时间以及 CI 等待 PR 的顺序。
+5. 按调用顺序阅读 `McpController → McpRuntimeService → ToolRegistry`，再阅读 `SkillController → SkillRuntimeService → ParallelTaskScheduler`，最后阅读 `WorkflowServiceImpl.startAsync → CollaborationGraph.runParallel`。
+
+面试可以这样介绍：
+
+> 我把研发 Agent 的工具层抽象成一个本地 MCP 风格运行时，工具发现与执行统一复用 ToolRegistry；在其上增加 Skill Runtime，用后端白名单、调用预算和超时把多个工具组合成可审计能力；对于 Issue、PR、CI 工作流，采用有界 DAG 调度器让无依赖任务并发、依赖任务按层推进，并把每个任务写入 AgentRun/WorkflowRun/TaskRun 与 SSE。当前调度是单 JVM 的 best-effort 实现，标准 MCP transport 和跨实例队列仍是后续生产化方向。
+
+### 39.6 小练习（不用写测试）
+
+1. 在 `/runtime` 调用 `get_utc_time`，然后查看浏览器 Network，指出前端代理请求和 Java Controller 请求分别是哪两个 URL。
+2. 打开 `SkillRuntimeService`，把三个内置技能的 `allowedTools` 与 `maxCalls` 写成一张表，解释为什么 CI 技能不允许任意知识库工具。
+3. 阅读 `ParallelTaskScheduler.execute`，画出“就绪层 → 并发提交 → 汇总 → 下一层”的四步流程，并指出循环依赖在哪个条件被拒绝。
+4. 在 `/agent-trace` 对比一次同步工作流和一次异步工作流的 `execution_mode`。只观察页面和 JSON，不需要编写测试。

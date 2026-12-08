@@ -23,6 +23,8 @@ public class WorkflowReportVO {
     private List<String> plan = new ArrayList<>();
     private List<String> plannedNodes = new ArrayList<>();
     private String plannerMode = "fixed_fallback";
+    /** serial_graph 兼容路径；parallel_scheduler 为异步工作台的 DAG 调度路径。 */
+    private String executionMode = "serial_graph";
     private List<String> plannerWarnings = new ArrayList<>();
     /** 图内部路由字段，不写入工作流历史报告。 */
     @JsonIgnore

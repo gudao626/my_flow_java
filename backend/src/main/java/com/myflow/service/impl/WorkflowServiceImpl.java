@@ -75,7 +75,7 @@ public class WorkflowServiceImpl implements IWorkflowService {
         UUID agentRunId = traceService.startAgentRun("collaboration_agent", null, request.getPrUrl());
         CompletableFuture.runAsync(() -> {
             try {
-                var report = runWithTrace(request, agentRunId);
+                var report = runWithTrace(request, agentRunId, true);
                 traceService.completeAgent(agentRunId, "completed", report.getSummary(), null);
             } catch (RuntimeException exception) {
                 traceService.completeAgent(agentRunId, "failed", null, exception.getClass().getSimpleName());
@@ -85,8 +85,14 @@ public class WorkflowServiceImpl implements IWorkflowService {
     }
 
     private WorkflowReportVO runWithTrace(WorkflowRequestDTO request, UUID agentRunId) {
+        return runWithTrace(request, agentRunId, false);
+    }
+
+    private WorkflowReportVO runWithTrace(WorkflowRequestDTO request, UUID agentRunId, boolean parallel) {
         // 图执行不包在数据库长事务中；模型分析完成后仅保存一次结果。
-        var report = traceService == null ? graph.run(request) : graph.run(request, agentRunId);
+        var report = parallel && traceService != null
+                ? graph.runParallel(request, agentRunId)
+                : traceService == null ? graph.run(request) : graph.run(request, agentRunId);
         report.setReportSaved(true);
         var record = new WorkflowRecord();
         record.setId(report.getRunId().toString());
