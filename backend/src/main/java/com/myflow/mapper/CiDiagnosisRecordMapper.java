@@ -16,7 +16,7 @@ public interface CiDiagnosisRecordMapper extends BaseMapper<CiDiagnosisRecord> {
             SELECT id, source_url, head_sha, diagnosis_status, created_at, payload
             FROM ci_diagnoses
             <if test="sourceUrl != null">WHERE source_url = #{sourceUrl}</if>
-            ORDER BY rowid DESC LIMIT #{limit} OFFSET #{offset}
+            ORDER BY seq DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<CiDiagnosisRecord> selectHistory(

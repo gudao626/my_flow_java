@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 import com.myflow.agent.CollaborationGraph;
 import com.myflow.dto.WorkflowRequestDTO;
 import com.myflow.exception.BusinessException;
+import com.myflow.exception.BusinessException.Kind;
 import com.myflow.github.CiEvidenceCollector;
 import com.myflow.service.*;
 import com.myflow.vo.*;
@@ -66,6 +67,8 @@ class CollaborationGraphTest {
         Assertions.assertEquals("matched", result.getVersionAssessment());
         Assertions.assertEquals("ready_for_human_review", result.getStatus());
         Assertions.assertEquals("not_assessed", result.getMergeReadiness());
+        Assertions.assertEquals("pr_ci", result.getPlannerMode());
+        Assertions.assertEquals(List.of("pr_agent", "ci_agent", "observer"), result.getPlannedNodes());
         Assertions.assertEquals(1, result.getModelCalls());
         verify(collector, times(1)).collect(anyString());
         verify(diagnoses, times(1)).diagnoseEvidence(any());
@@ -90,8 +93,25 @@ class CollaborationGraphTest {
         Assertions.assertEquals("partial", result.getStatus());
         Assertions.assertEquals("skipped", result.getSteps().get(2).getStatus());
         Assertions.assertEquals(502, result.getSteps().get(1).getErrorCode());
+        Assertions.assertEquals("unclassified", result.getSteps().get(1).getErrorKind());
         Assertions.assertFalse(
                 com.myflow.common.Jsons.write(result).contains("private upstream details"));
+        verifyNoInteractions(collector, diagnoses);
+    }
+
+    @Test
+    void typedModelFailurePersistsSafeDiagnosisAndSkipsCi() throws Exception {
+        when(reviews.createReview(any()))
+                .thenThrow(new BusinessException(502, Kind.MODEL_OUTPUT_INVALID, "secret-token"));
+        var result = graph().run(request());
+        Assertions.assertEquals("partial", result.getStatus());
+        Assertions.assertEquals("model_output_invalid", result.getSteps().get(1).getErrorKind());
+        Assertions.assertTrue(
+                com.myflow.common.Jsons.write(result)
+                        .contains("\"error_kind\":\"model_output_invalid\""));
+        Assertions.assertTrue(result.getSteps().get(1).getMessage().contains("校验"));
+        Assertions.assertEquals("skipped", result.getSteps().get(2).getStatus());
+        Assertions.assertFalse(com.myflow.common.Jsons.write(result).contains("secret-token"));
         verifyNoInteractions(collector, diagnoses);
     }
 
@@ -145,6 +165,8 @@ class CollaborationGraphTest {
                 result.getSteps().stream().map(WorkflowReportVO.Step::getNode).toList());
         Assertions.assertEquals("https://github.com/o/r/issues/4", result.getIssueUrl());
         Assertions.assertEquals(2, result.getModelCalls());
+        Assertions.assertEquals("issue_pr_ci", result.getPlannerMode());
+        Assertions.assertEquals(List.of("issue_agent", "pr_agent", "ci_agent", "observer"), result.getPlannedNodes());
         Assertions.assertTrue(result.getAttentionItems().stream().anyMatch(x -> x.contains("关联")));
     }
 
@@ -183,7 +205,10 @@ class CollaborationGraphTest {
         when(mapper.insert(any(com.myflow.entity.WorkflowRecord.class)))
                 .thenThrow(
                         new org.springframework.dao.DataAccessResourceFailureException("offline"));
-        var result = new com.myflow.service.impl.WorkflowServiceImpl(graph, mapper).run(request());
+        var discovery = mock(com.myflow.github.CiJobDiscovery.class);
+        var result =
+                new com.myflow.service.impl.WorkflowServiceImpl(graph, discovery, mapper)
+                        .run(request());
         Assertions.assertSame(report, result);
         Assertions.assertFalse(result.isReportSaved());
         Assertions.assertFalse(result.getWarnings().isEmpty());

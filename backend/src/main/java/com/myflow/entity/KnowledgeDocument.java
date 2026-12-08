@@ -12,6 +12,7 @@ public class KnowledgeDocument {
     private String id;
 
     private String title;
+    private String repoUrl;
     private String sourceRef;
     private String contentHash;
     private String content;
@@ -33,5 +34,8 @@ public class KnowledgeDocument {
         private int startLine;
         private int endLine;
         private String content;
+
+        /** 轻量向量序列化结果；旧数据为空时检索阶段会按正文懒计算。 */
+        private String embeddingJson;
     }
 }

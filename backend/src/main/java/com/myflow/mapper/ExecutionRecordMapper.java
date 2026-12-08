@@ -15,7 +15,7 @@ public interface ExecutionRecordMapper extends BaseMapper<ExecutionRecord> {
             <script>
             SELECT id, source_url, finish_reason, payload FROM executions
             <if test="finishReason != null">WHERE finish_reason = #{finishReason}</if>
-            ORDER BY rowid DESC LIMIT #{limit} OFFSET #{offset}
+            ORDER BY seq DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<ExecutionRecord> selectHistory(

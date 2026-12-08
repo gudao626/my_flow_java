@@ -12,5 +12,20 @@
 - 数据持久化使用 MyBatis-Plus。JavaBean 使用 Lombok，业务接口尽量返回明确 VO，模型/GitHub 协议边界可以使用 JsonNode。
 - Java HTTP 响应统一 Result(success,errorMsg,data,total)，业务对象字段保留 snake_case；Next.js 代理统一拆出 data。
 - 避免为相同字段重复建 DTO/VO。仅属于父对象的简单子项优先用 static 内部类；完整请求、模型输出、响应报告和数据库实体仍按职责区分。
-- 已实现手工文本导入、重叠分段、SQLite FTS5/BM25 检索、按 source_ref 管理当前版本和 search_knowledge 聊天工具。新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。不声称已有 Embedding、向量检索、自动同步、强制答案引用校验或完整 RAG 评估。
-- CollaborationGraph 支持可选 Issue 节点：Planner 按是否提供同仓库 Issue URL 选择 Issue → PR 或直接 PR；Issue 失败仍继续 PR，PR 失败跳过 CI；同仓库单 Job 先核验 SHA 再调用 CI 模型。Observer 必须标记 Issue 与 PR 关联未经验证，不能声称需求已实现。图支持阶段记录、部分结果和独立工作流历史；它是串行受控编排，不是自主 Planner/Observer、并行执行或完整多 Agent 平台。
+- 已实现手工文本导入、重叠分段、MySQL BM25、可插拔 Embedding、RRF 融合和可插拔 Rerank（默认哈希向量与本地元数据规则），并按 (repo_url, source_ref) 管理当前版本和 search_knowledge 聊天工具。仓库 URL 来自本轮用户消息并由后端注入工具，未指定时只检索未归属资料；新导入版本设为当前，重复导入不切换；检索只返回当前版，历史可回看/切回。未配置外部服务时不要把哈希向量表述为真实语义 Embedding，也不要声称已有 Milvus、自动同步、强制答案引用校验、用户权限隔离或完整 RAG 评估。
+- CollaborationGraph 使用 PlannerPolicy 生成受约束节点计划：按是否有同仓库 Issue 选择 `pr→ci→observer` 或 `issue→pr→ci→observer`，校验允许节点、依赖顺序、输入证据和最大节点数；校验失败回退安全固定计划。同步 `/api/workflows` 保留串行 LangGraph 兼容路径；异步 `/api/agent-runs/workflow` 使用 `ParallelTaskScheduler` 执行有界 DAG，让 Issue 与 PR 并行、CI 等待 PR、Observer 在部分失败后汇总。Issue 失败仍继续 PR，PR 失败跳过 CI；同仓库单 Job 先核验 SHA 再调用 CI 模型。Observer 必须标记 Issue 与 PR 关联未经验证，不能声称需求已实现。图支持阶段记录、部分结果和独立工作流历史；它不是模型自由规划、跨实例队列或完整多 Agent 平台。
+- MCP 与 Skill Runtime 复用 `ToolRegistry` 作为唯一工具安全边界。`McpRuntimeService` 提供本地 HTTP 版 `tools/list` 与 `tools/call`；`SkillRuntimeService` 只允许后端预定义的工具白名单、调用次数、超时和串行/并行策略，禁止模型在运行时扩大权限。当前是本地适配器，不声称已经实现标准 MCP stdio/远程传输。
+- `ParallelTaskScheduler` 是进程内有界 DAG 调度器：只提交依赖已完成的就绪层，使用 `agentRunExecutor` 并发执行，超时、失败和依赖失败会形成明确的 `failed/skipped` 结果；检测到循环依赖直接拒绝。它不是 Redis/Kafka 任务队列，生产多实例需要外部队列、幂等键和分布式锁。
+- 已实现 `GET /api/workflows/{id}/evaluation` 的工作流快照规则评估：只读取已保存 VO，检查计划、阶段完成率、版本一致性、Finding 引用和人工复核条件；不重新调用模型、GitHub 或图。它是可解释的完整性审计，不是模型质量评分或合并授权。
+- 已实现 `GET /api/workflows/metrics`：只读取最近 100 条 `workflow_runs` 快照，聚合状态分布、平均耗时、模型调用、阶段失败率和待确认数量。指标是运行治理样本，不是模型准确率、全量实时监控或合并许可。
+- Agent 运行轨迹使用 `agent_runs`、`workflow_run_traces`、`task_runs`、`run_events` 四张 MySQL 表；`TraceService` 是尽力而为的观测旁路，写入失败不能丢弃 Chat/Workflow 主结果。`POST /api/agent-runs/chat|workflow` 异步返回 AgentRun ID，`GET /api/agent-runs/{id}/events` 通过 SSE 推送并按 `seq` 回放。SseEmitter 只保证单实例实时广播，不能宣称已有 Redis/Kafka 跨实例追踪。
+- 异步运行使用 `AgentAsyncConfig` 的有界 `ThreadPoolTaskExecutor`，不要把模型/GitHub 长请求改回无限制新线程；生产参数需结合并发、平均耗时和上游限流压测。
+- CI Job 候选发现 GET /api/workflows/ci-jobs 只读：按 PR head SHA 查询有限 Actions runs/jobs，校验同 run、同 SHA 和查询前后 PR 版本，用户选择具体 Job 后仍走协作图的 SHA 核验。不能声称已自动发现所有检查或自动判断能否合并。
+- Repo Health 采集 GitHub 开放 Issue/PR 与默认分支 Actions 运行的有限第一页；Issues API 必须排除 PR。数据是采样而非全量，部分失败保留其余来源并标记 partial。独立 POST 保存快照，GET 只读历史；聊天工具只采集，不保存独立快照。不声称已经实现增量同步、全仓库统计或合并许可。
+- ActionDraft 仅支持开放 Issue 评论。聊天工具只能保存 pending 草稿，不能调用 confirm。确认需本地独立 ACTION_APPROVAL_KEY 与 GitHub Token；数据库原子领取 pending 后最多发送一次写请求，网络/响应未知时标记 unknown 并禁止自动重试。状态不是完整审计事件，尚无多用户身份与权限体系；不要声称已实现全部 DevFlow 写操作。
+- ProjectMemory 候选按规范化 GitHub 仓库链接隔离；只有人工批准后才进入独立 MySQL 词项索引。Agent 工具可提议和按仓库检索，但不能批准或撤销。检索结果是历史经验，不是实时事实；尚无自动摘要压缩、Embedding 或过期治理。
+- ChatGraph 通过 MemoryContextAssembler 只在最新用户消息中明确出现唯一 GitHub 仓库时预加载已批准记忆；最多 3 条，每条有限截断，执行摘要只记录状态和记忆 ID。多个仓库不自动选择；记忆是低信任历史数据，实时事实仍需 GitHub 核验。检索失败不阻断聊天，不能声称已有精确 Token 预算。
+- RepoCodeCollector 通过固定 GitHub API 只读按提交 SHA 浏览目录和文本文件；Agent 的 list_repo_code/read_repo_code 只允许读取本轮用户问题中的唯一仓库。目录最多 100 项、文件最多 64 KiB、单页 60 行/每行 240 字符；返回行链接与截断提示。不声称整仓库搜索、自动同步、执行代码或安全隔离完整实现。
+- ReviewCodeContextCollector 仅在 PR 版本核验通过后，按 head_sha 读取最多两个带 hunk 的改动文件，每个只给模型 24 行、每行 160 字符；失败降级不丢弃 patch。ReviewAnalyzer 的 finding.evidence 仍只能逐字来自 patch。报告仅保存代码链接与行号，不保存代码正文；前端允许旧报告缺少这些字段。
+- ContextBudgeter 在 ChatGraph 两个模型调用入口控制 messages JSON 的 32000 字符上限；先移除最早会话历史，再显式截断过长工具正文，仍超限返回 422。统计写入执行摘要。它不计工具 schema、输出预留或供应商 Tokenizer，不能声称解决真实上下文长度限制。
+- WeeklyReportServiceImpl 仅按仓库与 UTC 周汇总本地保存的五类报告，最多 30 条，模型条目必须引用真实来源 ID；草稿保存失败仍返回可下载结果，用户提供 ACTION_APPROVAL_KEY 显式确认后才导入本地知识库。WeeklyScheduleService 在配置仓库后周一定时生成上一完整 UTC 周草稿，MySQL 复合主键原子抢占防重复，失败/不确定不自动重试；没有全量 GitHub 同步、跨周补偿、编辑审阅或账号级发布权限。

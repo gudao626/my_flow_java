@@ -16,7 +16,7 @@ class IssueEvidenceCollectorTest {
     private final IssueEvidenceCollector collector =
             new IssueEvidenceCollector(
                     github,
-                    new FlowConfig("", "private-api-key", "", "private-github-token", "unused"));
+                    new FlowConfig("", "private-api-key", "", "private-github-token"));
     private static final String URL = "https://github.com/o/r/issues/12";
 
     private ObjectNode metadata() {

@@ -26,6 +26,14 @@ public class ExecutionVO {
     private int toolsExecuted;
 
     private String finishReason;
+    private String memoryStatus;
+    private String memoryRepoUrl;
+    private List<String> memoryIds = new ArrayList<>();
+    // 预算只统计传给模型的 messages JSON 字符，不能当成精确 Token 数。
+    private int historyMessagesDropped;
+    private int toolResultsTruncated;
+    private int modelMessageChars;
+    private String contextBudgetMode;
 
     private List<ToolExecution> tools = new ArrayList<>();
 

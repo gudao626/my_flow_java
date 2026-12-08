@@ -1,0 +1,26 @@
+"use client";
+import Link from "next/link";
+import {useEffect,useState} from "react";
+
+type Draft={id:string;issue_url:string;body:string;status:string;created_at:string;updated_at:string;comment_url:string|null};
+type Page={total:number;offset:number;items:Draft[]};
+async function request<T>(path:string,init?:RequestInit):Promise<T>{const r=await fetch(path,{...init,cache:"no-store"});const b=await r.json() as T & {detail?:unknown};if(!r.ok)throw new Error(typeof b.detail==="string"?b.detail:"请求失败。");return b;}
+
+export default function ActionDraftPage(){
+  const [issue,setIssue]=useState("");const [body,setBody]=useState("");const [key,setKey]=useState("");
+  const [items,setItems]=useState<Page|null>(null);const [error,setError]=useState("");const [busy,setBusy]=useState(false);
+  const [selected,setSelected]=useState<Draft|null>(null);
+  useEffect(()=>{const c=new AbortController();void request<Page>("/api/local-action-drafts?limit=10&offset=0",{signal:c.signal}).then(x=>{if(!c.signal.aborted)setItems(x);}).catch(()=>{if(!c.signal.aborted)setError("草稿历史加载失败，请确认后端已重启。");});return()=>c.abort();},[]);
+  async function act(fn:()=>Promise<void>){setBusy(true);setError("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"请求失败。");}finally{setBusy(false);}}
+  async function load(offset:number){setItems(await request<Page>(`/api/local-action-drafts?limit=10&offset=${offset}`));}
+  async function create(){const d=await request<Draft>("/api/local-action-drafts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({issue_url:issue,body})});setSelected(d);setBody("");try{await load(0);}catch{setError("草稿已创建，但历史刷新失败；请保留当前草稿编号。");}}
+  async function change(action:"confirm"|"cancel"){if(!selected)return;const d=await request<Draft>(`/api/local-action-drafts?action=${action}&id=${selected.id}`,{method:"POST",...(action==="confirm"?{headers:{"X-Action-Approval-Key":key}}:{})});setSelected(d);setKey("");try{await load(0);}catch{setError("操作已返回结果，但历史刷新失败；请重新读取草稿详情。");}}
+  return <main className="min-h-screen bg-slate-50 p-6 text-slate-900 md:p-10"><div className="mx-auto max-w-4xl space-y-6">
+    <Link href="/agent-lab" className="text-sm text-indigo-600">← 执行工作台</Link>
+    <header><p className="text-sm font-semibold text-indigo-600">MY GIT FLOW · SAFETY DRAFT</p><h1 className="mt-2 text-3xl font-bold">Issue 评论安全草稿</h1><p className="mt-2 text-slate-600">创建草稿只写本地数据库；发布前请逐字检查，人工确认后才会向 GitHub 发起一次评论请求。</p></header>
+    <form className="space-y-3 rounded-2xl border bg-white p-6" onSubmit={e=>{e.preventDefault();void act(create);}}><label className="block" htmlFor="issue">开放 Issue 链接</label><input id="issue" type="url" required maxLength={1000} value={issue} onChange={e=>setIssue(e.target.value)} className="w-full rounded border p-3" placeholder="https://github.com/owner/repo/issues/1"/><label className="block" htmlFor="body">评论草稿正文</label><textarea id="body" required maxLength={5000} rows={5} value={body} onChange={e=>setBody(e.target.value)} className="w-full rounded border p-3"/><button disabled={busy||!issue.trim()||!body.trim()} className="rounded bg-indigo-600 px-4 py-2 text-white disabled:opacity-50">只保存草稿</button></form>
+    {error&&<p role="alert" className="rounded bg-red-50 p-4 text-red-700">{error}</p>}
+    <section className="rounded-2xl border bg-white p-6"><h2 className="text-xl font-semibold">历史草稿</h2>{items?.items.map(d=><button key={d.id} disabled={busy} onClick={()=>setSelected(d)} className="mt-3 block w-full rounded border p-3 text-left text-sm"><span className="block break-all">{d.issue_url}</span><span className="text-slate-500">{d.status} · {new Date(d.created_at).toLocaleString()}</span></button>)}{items&&<div className="mt-3 flex gap-4 text-sm"><button disabled={busy||items.offset===0} onClick={()=>void act(()=>load(Math.max(0,items.offset-10)))}>上一页</button><span>共 {items.total} 条</span><button disabled={busy||items.offset+10>=items.total} onClick={()=>void act(()=>load(items.offset+10))}>下一页</button></div>}</section>
+    {selected&&<section className="space-y-3 rounded-2xl border border-amber-200 bg-white p-6"><h2 className="text-xl font-semibold">确认这份草稿</h2><p className="break-all text-sm">目标：{selected.issue_url}</p><pre className="whitespace-pre-wrap break-words rounded bg-slate-100 p-4 text-sm">{selected.body}</pre><p className="text-sm">状态：{selected.status} · 编号：{selected.id}</p>{selected.comment_url&&<a href={selected.comment_url} target="_blank" rel="noopener noreferrer" className="text-indigo-600">查看已发布评论</a>}{selected.status==="pending"&&<><p className="text-sm text-amber-700">发布不可撤销。请确认目标和正文；若返回 unknown，请先到 GitHub 核对，不能再次点击发布。</p><label htmlFor="approval" className="block text-sm">人工确认密钥（仅本次输入，不保存在页面）</label><input id="approval" type="password" autoComplete="off" value={key} onChange={e=>setKey(e.target.value)} className="w-full rounded border p-3"/><div className="flex gap-3"><button disabled={busy||!key} onClick={()=>void act(()=>change("confirm"))} className="rounded bg-amber-600 px-4 py-2 text-white disabled:opacity-50">确认并发布到 GitHub</button><button disabled={busy} onClick={()=>void act(()=>change("cancel"))} className="rounded border px-4 py-2">取消草稿</button></div></>}</section>}
+  </div></main>;
+}

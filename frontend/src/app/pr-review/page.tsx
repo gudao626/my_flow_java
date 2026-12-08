@@ -7,9 +7,11 @@ type Finding = {
   severity: "high" | "medium" | "low"; filename: string; title: string;
   explanation: string; evidence: string; suggestion: string;
 };
+type CodeReference = { filename: string; source_url: string; start_line: number; end_line: number };
 type Report = {
   review_id: string; created_at: string; report_saved: boolean; warnings: string[];
   source_url: string; head_sha: string; base_sha: string; ci_assessment: string;
+  code_context_status?: string; code_references?: CodeReference[];
   summary: string; findings: Finding[]; limitations: string[]; merge_readiness: "not_assessed";
 };
 const severityLabels = { high: "优先检查", medium: "重点关注", low: "改进建议" };
@@ -139,6 +141,15 @@ export default function ReviewPage() {
             <p>来源提交 head：{report.head_sha}</p><p>目标提交 base：{report.base_sha}</p>
           </div>
           <p className="break-all text-sm">来源：{report.source_url}</p>
+        </section>
+        <section className="space-y-3 rounded-2xl border bg-white p-6">
+          <h2 className="text-xl font-semibold">改动文件的周边代码</h2>
+          <p className="text-sm text-slate-600">读取状态：{report.code_context_status ?? "旧报告未记录"}。链接固定到 PR head 提交；问题证据仍以本次 patch 原文为准。</p>
+          {(report.code_references ?? []).length === 0 && <p className="text-sm text-slate-500">本次没有可展示的周边代码链接。</p>}
+          {(report.code_references ?? []).map(item => <a key={item.source_url} href={item.source_url}
+            target="_blank" rel="noopener noreferrer" className="block break-all text-sm text-indigo-700">
+            {item.filename} · 第 {item.start_line}～{item.end_line} 行 ↗
+          </a>)}
         </section>
         <section className="space-y-4">
           <h2 className="text-xl font-semibold">待人工核验的问题 · {report.findings.length}</h2>

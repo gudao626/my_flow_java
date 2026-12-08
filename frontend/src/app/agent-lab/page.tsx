@@ -9,6 +9,9 @@ type ToolEvent = {
 type Execution = {
   trace_id: string; duration_ms: number; model_calls: number; tool_rounds: number;
   tool_calls_used: number; tools_executed: number; finish_reason: string; tools: ToolEvent[];
+  memory_status?: string; memory_repo_url?: string | null; memory_ids?: string[];
+  history_messages_dropped?: number; tool_results_truncated?: number;
+  model_message_chars?: number; context_budget_mode?: string;
 };
 type ExecutionPage = { total: number; limit: number; offset: number; items: Execution[] };
 type ChatResult = { reply: string; execution: Execution; execution_saved: boolean; warnings: string[] };
@@ -77,6 +80,13 @@ export default function AgentLab() {
           <Link href="/issue-triage" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 Issue 智能分诊 →</Link>
           <Link href="/knowledge" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入项目知识库 →</Link>
           <Link href="/workflows" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 PR × CI 协作图 →</Link>
+          <Link href="/repo-health" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入仓库健康全景 →</Link>
+          <Link href="/repo-code" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入仓库代码证据 →</Link>
+          <Link href="/weekly-reports" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入研发周报 →</Link>
+          <Link href="/action-drafts" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 Issue 评论安全草稿 →</Link>
+          <Link href="/project-memories" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入项目长期记忆 →</Link>
+          <Link href="/agent-trace" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 SSE 运行轨迹 →</Link>
+          <Link href="/runtime" className="ml-5 mt-3 inline-block text-sm font-medium text-indigo-600">进入 MCP / Skill Runtime →</Link>
         </header>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-700">{error}</p>}
         <div className="grid gap-6 lg:grid-cols-2">
@@ -143,6 +153,8 @@ export default function AgentLab() {
           {!selected ? <p className="mt-3 text-sm text-slate-500">执行任务或选择历史记录后查看。</p> : <>
             <p className="mt-3 break-all font-mono text-xs">{selected.trace_id}</p>
             <p className="my-3 text-sm">模型 {selected.model_calls} 次 · 工具 {selected.tool_rounds} 轮 · 占用 {selected.tool_calls_used} 个名额 · 执行尝试 {selected.tools_executed} 次 · {selected.finish_reason}</p>
+            {selected.memory_status && <div className="mb-3 rounded-lg bg-indigo-50 p-3 text-sm"><p>预加载记忆：{selected.memory_status} · {selected.memory_ids?.length ?? 0} 条</p>{selected.memory_repo_url && <p className="break-all text-xs text-slate-600">仓库：{selected.memory_repo_url}</p>}{selected.memory_ids?.map(id=><p key={id} className="break-all font-mono text-xs text-slate-600">M:{id}</p>)}</div>}
+            {selected.context_budget_mode && <div className="mb-3 rounded-lg bg-amber-50 p-3 text-sm"><p>上下文预算：末次模型消息约 {selected.model_message_chars ?? 0} 字符 · 丢弃历史消息 {selected.history_messages_dropped ?? 0} 条 · 截断工具结果 {selected.tool_results_truncated ?? 0} 条</p><p className="mt-1 text-xs text-slate-600">这是消息 JSON 的字符估算，不是模型 Token 数；不包含工具定义和回复预留。</p></div>}
             <p className="mb-3 text-xs text-slate-500">completed 表示工具处理完成，不代表 CI 通过。历史只保存执行摘要，不恢复聊天正文。</p>
             {selected.tools.length === 0 ? <p className="text-sm">本次未调用工具。</p> :
               <div className="overflow-x-auto"><table className="w-full text-left text-sm">

@@ -29,6 +29,8 @@ public class ReviewReportVO {
     private String baseSha;
 
     private String ciAssessment;
+    private String codeContextStatus = "not_attempted";
+    private List<CodeReference> codeReferences = new ArrayList<>();
 
     private String summary;
 
@@ -45,6 +47,16 @@ public class ReviewReportVO {
     private boolean reportSaved;
 
     private List<String> warnings = new ArrayList<>();
+
+    /** 持久化可核对的提交链接和行号，不把文件正文复制进报告表。 */
+    @Data
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public static class CodeReference {
+        private String filename;
+        private String sourceUrl;
+        private int startLine;
+        private int endLine;
+    }
 
     /** 模型输出与页面展示共用的问题条目，避免两份相同字段和逐字段转换。 ModelReviewDTO 通过 @Valid 校验本类；完整报告的 SHA、CI 等事实仍由后端填写。 */
     @Data

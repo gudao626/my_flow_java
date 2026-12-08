@@ -15,4 +15,6 @@ public interface IKnowledgeService {
     PageVO<KnowledgeDocumentVO> queryPage(int limit, int offset);
 
     KnowledgeSearchVO search(String query, int limit);
+
+    KnowledgeSearchVO search(String query, int limit, String repoUrl);
 }

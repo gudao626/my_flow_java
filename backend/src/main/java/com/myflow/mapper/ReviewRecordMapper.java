@@ -15,7 +15,7 @@ public interface ReviewRecordMapper extends BaseMapper<ReviewRecord> {
             <script>
             SELECT id, source_url, finish_reason, payload FROM reviews
 
-            ORDER BY rowid DESC LIMIT #{limit} OFFSET #{offset}
+            ORDER BY seq DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<ReviewRecord> selectHistory(@Param("limit") int limit, @Param("offset") int offset);

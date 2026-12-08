@@ -29,12 +29,11 @@ public final class KnowledgeText {
         return result;
     }
 
-    public static String expression(List<String> terms) {
-        if (terms.isEmpty()) throw new BusinessException(422, "请输入中文关键词、英文单词或代码标识符。");
-        // SQL 参数绑定之外，还要把 FTS 查询词加引号，禁止用户传入 MATCH 运算表达式。
-        return terms.stream()
-                .map(term -> "\"" + term.replace("\"", "\"\"") + "\"")
-                .collect(java.util.stream.Collectors.joining(" OR "));
+    public static Map<String, Integer> frequencies(List<String> terms) {
+        // MySQL 倒排表一词一行，重复词累计频次；查询时只接受参数绑定的词列表。
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String term : terms) counts.merge(term, 1, Integer::sum);
+        return counts;
     }
 
     public static List<KnowledgeDocument.Chunk> split(String documentId, String text) {
