@@ -76,6 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 - Issue × PR × CI 受控协作图：受约束 Planner 根据输入选择 `pr→ci→observer` 或 `issue→pr→ci→observer`，后端校验节点、依赖和预算后才路由；按 SHA 防止混用 PR/Job 版本；阶段失败保留部分结果，工作流快照可下载和回看。
 - 工作流质量评估：历史快照可执行本地确定性审计，输出计划合法性、阶段完成率、版本一致性、Finding 证据引用率和人工复核要求；不重新调用模型、GitHub 或协作图。
 - 工作流运行指标：从最近 100 条快照计算状态分布、平均耗时、模型调用、阶段失败率和待确认数量，支持后端 Agent 的执行治理与故障定位。
+- Agent 运行观测：异步启动 Chat/协作图后，以 AgentRun → WorkflowRun → TaskRun 三层记录持久化执行轨迹；`run_events` 作为事件日志，通过 SSE 增量推送，断线可用 `seq`/`Last-Event-ID` 从 MySQL 回放。
 - 本地项目知识检索：Markdown/TXT 文本导入、基础脱敏、重叠分段、内容哈希、重复导入去重、MySQL 词项倒排与 BM25、可插拔 Embedding、RRF 融合和可插拔 Rerank（默认本地规则）、按仓库管理当前版本、来源/行号/引用 ID；聊天通过 search_knowledge 使用当前仓库范围的证据。
 - 仓库代码证据：按默认分支当前提交列目录，再用同一 SHA 读取单个 UTF-8 文件的有限行；聊天可调用 `list_repo_code` 和 `read_repo_code`，必须在本轮问题里明确仓库 URL。PR 审查还会尝试读取最多两个改动文件在 `head_sha` 上的周边代码；问题引用仍须来自 patch 原文。返回可核对的 GitHub 文件行链接，不克隆仓库、不执行代码。
 - 单个 GitHub Issue 的分诊：读取标题/有限正文、标签和已有负责人；分类、优先级和复杂度分别附原文引用；提取待执行行动项和缺失信息；独立报告保存、分页、筛选、详情与下载。
@@ -106,7 +107,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | 自动周报与沉淀 | 手动/配置后定时生成有来源的草稿、调度记录与人工确认后写入知识库已实现 | 真实活动增量同步、跨周补偿、编辑审阅与重复来源消歧 |
 | 安全草稿机制 | Issue 评论草稿、人工确认与状态流转已实现 | 完整审计事件、更多写操作类型、账号级权限与人工核对流程 |
 
-当前已实现本地哈希向量与 BM25 的混合检索、RRF 融合和规则重排；仍需补齐真实 Embedding/Milvus、检索评测、SSE 进度、MCP/Skill 扩展与 Agent Eval Harness。上述未实现项是后续开发范围，不能在简历中写成已经交付。当前 Planner 是程序规则，不是让模型自由生成可执行节点；简历应写“受约束动态规划”，不能写成自主规划平台。
+当前已实现本地哈希向量与 BM25 的混合检索、RRF 融合、可插拔重排和 SSE 运行轨迹；仍需补齐真实 Embedding/Milvus、检索评测、MCP/Skill 扩展与 Agent Eval Harness。SSE 当前为单实例 `SseEmitter`，数据库回放可跨刷新，但跨实例实时广播仍需 Redis/Kafka。上述未实现项不能在简历中写成已经交付。当前 Planner 是程序规则，不是让模型自由生成可执行节点；简历应写“受约束动态规划”，不能写成自主规划平台。
 
 ## 接口
 
@@ -138,6 +139,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\migrate-sqlite-to-mysql.ps
 | GET /api/workflows/{id} | 工作流快照与阶段结果 |
 | GET /api/workflows/{id}/evaluation | 对已保存快照做确定性质量审计，不重新执行工作流 |
 | GET /api/workflows/metrics | 聚合已保存工作流指标，不重新执行工作流 |
+| POST /api/agent-runs/chat | 异步启动 Chat Agent，返回 AgentRun ID 与 SSE 地址 |
+| POST /api/agent-runs/workflow | 异步启动 PR × CI 协作图，返回 AgentRun ID 与 SSE 地址 |
+| GET /api/agent-runs/{id} | 聚合读取 AgentRun、WorkflowRun、TaskRun 与事件历史 |
+| GET /api/agent-runs/{id}/events | SSE 实时订阅；支持 `after_seq` 与 `Last-Event-ID` 续传 |
 | POST /api/repo-health | repo_url；采集有限仓库健康快照并尝试保存 |
 | GET /api/repo-health | limit、offset；只读快照历史 |
 | GET /api/repo-health/{id} | 只读单次快照详情 |
@@ -193,7 +198,7 @@ cd backend
 测试使用模拟模型和 GitHub 响应，不需要真实密钥或额度。已提供 Java CI。
 开发者可使用标准 Maven 3.6.3+ 构建，不必依赖 PowerShell 脚本：`mvn -f backend/pom.xml verify`。
 
-当前验证：122 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转、记忆审批与仓库隔离、聊天预加载和故障降级均有模拟验证，消息字符预算覆盖历史删除、工具截断及本地超限拒绝，周报覆盖仓库边界、来源引用、知识库写入、UTC 周边界、调度防重复与失败记录。知识库覆盖同来源在两个仓库分别管理版本及聊天工具的后端范围注入；代码工具覆盖提交固定、带行号读取、分页、路径校验、文件大小和跨仓库拒绝；PR 周边代码覆盖 head SHA、读取失败降级及 patch 专属引用校验；工作流评估覆盖有效快照与待人工复核分支。GitHub/模型响应在 Java 检查中使用模拟数据，数据库与图执行使用真实实现；现有 MySQL 库升级后 3 份旧文档保留、未归属范围搜索命中。当前执行环境无法连接 `api.github.com:443`，新增代码读取链路尚未完成真实 GitHub 网络联调。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库及代码浏览代理。
+当前验证：124 项 Java 检查及 JAR 打包通过，前端 TypeScript 检查通过；草稿状态流转、记忆审批与仓库隔离、聊天预加载和故障降级均有模拟验证，消息字符预算覆盖历史删除、工具截断及本地超限拒绝，周报覆盖仓库边界、来源引用、知识库写入、UTC 周边界、调度防重复与失败记录。知识库覆盖同来源在两个仓库分别管理版本及聊天工具的后端范围注入；代码工具覆盖提交固定、带行号读取、分页、路径校验、文件大小和跨仓库拒绝；PR 周边代码覆盖 head SHA、读取失败降级及 patch 专属引用校验；工作流评估覆盖有效快照与待人工复核分支。新增 AgentRun/WorkflowRun/TaskRun 聚合、事件游标回放和 SSE 代理已完成编译验证。GitHub/模型响应在 Java 检查中使用模拟数据，数据库与图执行使用真实实现；现有 MySQL 库升级后 3 份旧文档保留、未归属范围搜索命中。当前执行环境无法连接 `api.github.com:443`，新增代码读取链路尚未完成真实 GitHub 网络联调。在 frontend 中执行 `node scripts/check-ci-proxy.cjs` 可验证原有工作流、CI、Issue、知识库及代码浏览代理。
 未调用真实模型和 GitHub 做付费/在线业务验收；第一次业务验收请从工作台时间工具开始。
 
 ## CI 日志诊断使用
@@ -280,7 +285,7 @@ status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交
 
 失败阶段现在额外返回 `error_kind`：如 `github_access_denied`、`github_evidence_unavailable`、`pr_version_changed`、`model_output_invalid`、`model_upstream_unavailable`、`model_configuration_invalid`。工作流快照与页面只保留固定分类和安全提示，不保存模型原文、Token 或异常详情；旧快照可能没有此字段。HTTP 502 仍是接口层状态，不能单凭它判断具体根因。
 
-计划与执行顺序固定且串行，不是自主任务分解，也不是并行 Agent。选填 Issue 模型最多两次，PR 最多两次、CI 最多两次；model_calls 只统计正常返回报告中的次数，异常期间的用量未知。同 SHA 只支持提交一致性，不能证明提供的 Job 属于该 PR 或代表所有必需检查；不同查询时点也不是原子快照。阶段记录在同步请求结束后显示，尚未实现 SSE、断点恢复、后台任务或自动修复。
+计划与执行顺序固定且串行，不是自主任务分解，也不是并行 Agent。选填 Issue 模型最多两次，PR 最多两次、CI 最多两次；model_calls 只统计正常返回报告中的次数，异常期间的用量未知。同 SHA 只支持提交一致性，不能证明提供的 Job 属于该 PR 或代表所有必需检查；不同查询时点也不是原子快照。新增异步 AgentRun 支持后台执行、SSE 事件和按 seq 回放，但仍没有图检查点断点恢复、自动修复或跨实例实时广播。
 
 手工体验可选择自己的 Issue，输入真实 PR 后点击“查询同提交 Job 候选”，选择一个 Job；列表为空时可从 PR 的 Checks/Actions 查看具体 Job 并核对其 SHA，合成提交的 Job 在独立 CI 诊断页分析。之前的演示 Job 若对应旧提交，会明确提示版本不一致，这是预期行为，不应修改判断来强行通过。学习路线与代码讲解见 LEARNING.md 第 19～21 节。
 
@@ -291,6 +296,6 @@ status：partial=阶段失败后的部分结果，evidence_mismatch=不同提交
 - 报告保存的是分析结果与版本标识，不是完整仓库快照或模型内部推理。
 - 版本检查是前后观察，不是原子快照；CI 成功不等于可合并；引用存在不证明模型判断正确。
 - 当前为本机单用户开发服务，未实现登录、用户隔离、持久化会话、写 GitHub 操作。
-- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、真实 Embedding/Milvus 与检索评估、自主 Planner/Observer 与动态并行协作、长对话摘要、周报全量活动同步及完整账号权限等。当前知识库的混合检索是本地哈希向量基线，不应表述为语义 Embedding 检索。
+- 尚未实现 DevFlow 的完整能力：Issue 评论/代码关联和人员推荐、PR 自动发现全部 CI 与必需检查、真实 Embedding/Milvus 与检索评估、自主 Planner/Observer 与动态并行协作、长对话摘要、周报全量活动同步及完整账号权限等。当前知识库的混合检索是可插拔服务加本地哈希向量基线，不应把未配置远程模型时表述为语义 Embedding 检索；SSE 也不等同于跨实例消息总线或 OpenTelemetry 全链路追踪。
 
 本项目是独立学习实现；前端来自原项目，保留根目录 LICENSE 中原作者声明。简历应围绕你实际实现并能解释的能力，不宣称已有未落地的功能。

@@ -104,8 +104,13 @@ Issue URL is optional and must be same repo; never imply user-supplied Issue is 
 associated with the PR. Issue failure does not prevent PR analysis.
 Show partial results, failed/skipped stages, version assessment, save status and explicit
 not_assessed merge readiness. Never label ready_for_human_review as merge approval.
-Stages are shown after a synchronous response, not live streamed progress. History GET
-never executes the graph or calls upstream services. Preserve reports on list refresh failure.
+`/agent-trace` starts asynchronous Chat/PR×CI runs through `/api/local-agent-runs`, then
+subscribes to named SSE events (`agent_started`, `task_started`, `task_completed`,
+`workflow_completed`, `agent_completed`). It must keep the AgentRun ID, display event
+status as progress rather than merge approval, and offer a persisted-detail reload after
+completion. The proxy must forward `text/event-stream` without calling `json()`; users
+can reconnect with the server-side `seq` cursor. History GET never executes the graph or
+calls upstream services. Preserve reports on list refresh failure.
 The workflow page can query bounded Actions Job candidates by PR URL via GET
 `/api/local-workflows?action=ci-jobs&pr_url=...`; show availability and limitations,
 let the user select a Job, and keep manual Job URL entry. Discovery does not call a model

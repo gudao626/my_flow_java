@@ -1517,3 +1517,54 @@ RRF 的关键点是只融合“名次”，而不是直接把 BM25 分数和余�
 3. 打开 `HybridKnowledgeRanker.score`，用自己的话解释为什么 RRF 常量使用 `60`，以及为什么最终 `rank` 是负数。
 
 面试表述：我在 MySQL BM25 的基础上增加了固定维度向量候选召回，用余弦相似度得到第二路结果，再通过 RRF 融合不同排序信号，最后进行轻量重排；为了保证本地可运行，我先实现了哈希向量基线，并明确它与真实 Embedding/Milvus 的能力边界。
+
+## 38. SSE 实时进度与三层运行轨迹
+
+这一步解决的是“模型最后返回之前，用户不知道系统做到了哪一步”和“出错后只能看一段最终文本”两个后端问题。设计没有把运行状态塞进单个 JSON，而是拆成三个层次：
+
+| 层次 | 一条记录代表什么 | 本项目示例 |
+|:-:|---|---|
+| `AgentRun` | 用户触发的一次完整 Agent 执行 | 一次 Chat，或一次 PR × CI 协作图 |
+| `WorkflowRun` | AgentRun 中的一次业务工作流 | `collaboration_graph` |
+| `TaskRun` | 一个可观测步骤/span | Planner、PR 审查、CI 诊断、模型调用、GitHub 工具 |
+
+数据库中对应 `agent_runs`、`workflow_run_traces`、`task_runs`；`run_events` 是按自增 `seq` 排序的事件日志。事件和明细分开是为了同时满足两种读取：SSE 只需要追加事件，详情页需要按层次聚合任务耗时和最终状态。`seq` 不是业务 ID，它是断线重连的游标。
+
+### 38.1 请求调用链
+
+```text
+POST /api/agent-runs/chat 或 /workflow
+  → Service.startAsync 创建 AgentRun(running)
+  → 立即返回 agent_run_id 与 events_url
+  → CompletableFuture 后台执行 ChatGraph / CollaborationGraph
+  → 每个模型、工具或图节点 startTask / completeTask
+  → TraceService 写 run_events，并向本机 SseEmitter 发布同一事件
+  → agent_completed 后更新 AgentRun(finished)
+  → GET /api/agent-runs/{id} 聚合三层记录
+```
+
+前端 `/agent-trace` 先 POST 拿到 ID，再用 `EventSource` 监听带名字的事件：`agent_started`、`task_started`、`task_completed`、`workflow_completed`、`agent_completed`。Java 端事件使用 `text/event-stream`，Next.js 代理不能调用 `json()`，而是原样转发 response body。浏览器重连会发送 `Last-Event-ID`，控制器将它和 `after_seq` 取较大值，再从 MySQL 回放遗漏事件。
+
+后台任务使用 `AgentAsyncConfig` 提供的有界 `ThreadPoolTaskExecutor`（核心 4、最大 16、队列 100），避免每个请求无限创建线程或占满 JVM 的公共线程池；生产环境还应根据模型平均耗时、连接数和限流策略压测调整这些参数。
+
+### 38.2 为什么同步接口也写轨迹
+
+原有 `/api/chat` 和 `/api/workflows` 仍然是同步接口，不能为了新增工作台而破坏旧页面和脚本。它们现在也通过 `TraceService` 创建并完成 AgentRun，因此历史请求同样具备可追踪 ID；新增的 `/api/agent-runs/*` 只是把“启动”和“观察”拆成两个请求。这样做是兼容性设计，而不是重复执行两次图。
+
+### 38.3 图状态里为什么要保留 trace 字段
+
+`CollaborationGraph` 的每个 LangGraph 节点会返回新的 `context`。如果只写入 `report` 和 `next_node`，`trace_agent_run_id`、`trace_workflow_run_id`、`trace_task_seq` 会在 planner 之后丢失，后续 TaskRun 就无法关联到同一次运行。现在 `write(state, report)` 先复制原 context，再覆盖报告和路由字段，保证追踪元数据随图状态一起流转。
+
+### 38.4 故障边界与面试说法
+
+- 轨迹是观测旁路：`TraceService.safe` 捕获数据库写入异常，不能因为运行记录失败而丢弃已经生成的 Chat 回复或工作流报告。
+- SSE 的实时广播是进程内 `SseEmitter`；MySQL 事件日志支持刷新、断线和历史查看，但多实例之间不会互相推送。生产扩展应把事件发布到 Redis Pub/Sub、Kafka 或专用消息总线，并配合连接数、过期和权限治理。
+- 当前是应用级运行追踪，不等同于 OpenTelemetry 全链路 tracing；若接入 OTel，可把 AgentRun/WorkflowRun/TaskRun 映射为 trace/span，并把 `trace_id` 传到模型、GitHub 和数据库客户端。
+
+面试表述：我把异步 Agent 执行拆成 AgentRun、WorkflowRun、TaskRun 三层可观测模型，用 MySQL 事件表记录可回放日志；后端通过 SSE 推送节点级进度，前端断线后按 `Last-Event-ID` 补发。为了保证旧接口兼容，同步链路和异步链路共享同一个 TraceService；同时把轨迹写入设计为尽力而为，避免可观测性故障反向影响主业务结果。
+
+### 38.5 小练习（不用写测试）
+
+1. 启动后端和前端，打开 `/agent-trace`，执行一次 Chat，观察事件顺序并指出哪条是 AgentRun 事件、哪几条是 TaskRun 事件。
+2. 点击“读取持久化详情”，把页面中的 `agent_run_id` 与 MySQL 的 `agent_runs`、`task_runs`、`run_events` 三张表对应起来。
+3. 阅读 `AgentRunController.events`，解释为什么既支持 `after_seq` 又支持 `Last-Event-ID`，以及为什么不能把 SSE 接口当成普通 JSON 接口代理。

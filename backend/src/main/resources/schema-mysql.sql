@@ -46,6 +46,34 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   created_at VARCHAR(40) NOT NULL,payload LONGTEXT NOT NULL,
   seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id VARCHAR(128) PRIMARY KEY,agent_type VARCHAR(80) NOT NULL,session_id VARCHAR(128),
+  status VARCHAR(40) NOT NULL,input_summary VARCHAR(1000),output_summary VARCHAR(1000),
+  started_at VARCHAR(40) NOT NULL,finished_at VARCHAR(40),duration_ms BIGINT,error_kind VARCHAR(120),
+  metadata LONGTEXT,seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+  INDEX idx_agent_runs_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS workflow_run_traces (
+  id VARCHAR(128) PRIMARY KEY,agent_run_id VARCHAR(128) NOT NULL,workflow_type VARCHAR(80) NOT NULL,
+  source_url VARCHAR(1000),status VARCHAR(40) NOT NULL,started_at VARCHAR(40) NOT NULL,
+  finished_at VARCHAR(40),duration_ms BIGINT,metadata LONGTEXT,seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+  INDEX idx_workflow_trace_agent (agent_run_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS task_runs (
+  id VARCHAR(128) PRIMARY KEY,agent_run_id VARCHAR(128) NOT NULL,workflow_run_id VARCHAR(128),
+  task_type VARCHAR(60) NOT NULL,task_name VARCHAR(120) NOT NULL,sequence_no INT NOT NULL,
+  status VARCHAR(40) NOT NULL,started_at VARCHAR(40) NOT NULL,finished_at VARCHAR(40),duration_ms BIGINT,
+  input_summary VARCHAR(1000),output_summary VARCHAR(1000),error_kind VARCHAR(120),metadata LONGTEXT,
+  seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+  INDEX idx_task_runs_agent (agent_run_id),INDEX idx_task_runs_workflow (workflow_run_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS run_events (
+  id VARCHAR(128) PRIMARY KEY,agent_run_id VARCHAR(128) NOT NULL,workflow_run_id VARCHAR(128),
+  task_run_id VARCHAR(128),event_type VARCHAR(60) NOT NULL,task_name VARCHAR(120),status VARCHAR(40),
+  message VARCHAR(500),occurred_at VARCHAR(40) NOT NULL,payload LONGTEXT,
+  seq BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+  INDEX idx_run_events_agent_seq (agent_run_id,seq)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS repo_health_snapshots (
   id VARCHAR(128) PRIMARY KEY,source_url VARCHAR(1000) NOT NULL,status VARCHAR(100) NOT NULL,
   created_at VARCHAR(40) NOT NULL,payload LONGTEXT NOT NULL,

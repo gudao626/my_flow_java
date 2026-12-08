@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.*;
 import com.myflow.common.*;
 import com.myflow.exception.BusinessException;
 import com.myflow.llm.*;
+import com.myflow.service.TraceService;
 
 import org.bsc.langgraph4j.*;
 import org.springframework.stereotype.Service;
@@ -21,14 +22,24 @@ public class ChatGraph {
     private final ChatModel model;
     private final ToolRegistry tools;
     private final MemoryContextAssembler memoryContextAssembler;
+    private final TraceService traceService;
     private final CompiledGraph<AgentState> graph;
 
     public ChatGraph(
             ChatModel model, ToolRegistry tools, MemoryContextAssembler memoryContextAssembler)
             throws Exception {
+        this(model, tools, memoryContextAssembler, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ChatGraph(
+            ChatModel model, ToolRegistry tools, MemoryContextAssembler memoryContextAssembler,
+            TraceService traceService)
+            throws Exception {
         this.model = model;
         this.tools = tools;
         this.memoryContextAssembler = memoryContextAssembler;
+        this.traceService = traceService;
         // 对应原 Python 的三个节点：调用模型、执行工具、预算耗尽后的最终总结。
         graph =
                 new StateGraph<>(AgentState::new)
@@ -64,6 +75,10 @@ public class ChatGraph {
     }
 
     public ObjectNode run(String message, ArrayNode history) {
+        return run(message, history, null);
+    }
+
+    public ObjectNode run(String message, ArrayNode history, UUID agentRunId) {
         ArrayNode messages = Jsons.arr();
         messages.add(
                 Jsons.obj()
@@ -137,6 +152,7 @@ You may re-query stale evidence within 3 tool rounds / 5 calls; never invent mis
         ArrayNode memoryIds = context.putArray("memory_ids");
         for (var hit : memory.hits()) memoryIds.add(hit.getId());
         context.put("tool_rounds", 0).put("tool_calls_used", 0).put("model_calls", 0);
+        if (agentRunId != null) context.put("trace_agent_run_id", agentRunId.toString());
         try {
             return graph.invoke(GraphInput.args(Map.of("context", context)), RunnableConfig.empty())
                     .orElseThrow(() -> new BusinessException(502, "Agent 没有返回最终状态。"))
@@ -157,8 +173,15 @@ You may re-query stale evidence within 3 tool rounds / 5 calls; never invent mis
     private Map<String, Object> callModel(AgentState state) {
         ObjectNode context = state.context();
         applyContextBudget(context, (ArrayNode) context.get("messages"));
-        ObjectNode result =
-                model.complete((ArrayNode) context.get("messages"), tools.definitions(), false);
+        UUID taskId = traceTask(context, "llm_call", "call_model", "messages");
+        ObjectNode result;
+        try {
+            result = model.complete((ArrayNode) context.get("messages"), tools.definitions(), false);
+            traceTaskDone(context, taskId, "completed", "模型返回 " + result.path("tool_calls").size() + " 个工具调用", null);
+        } catch (RuntimeException exception) {
+            traceTaskDone(context, taskId, "failed", null, exception.getClass().getSimpleName());
+            throw exception;
+        }
         context.put("model_calls", context.path("model_calls").asInt() + 1);
         JsonNode calls = result.path("tool_calls");
         if (calls.isMissingNode() || calls.isNull() || calls.isArray() && calls.isEmpty()) {
@@ -195,6 +218,7 @@ You may re-query stale evidence within 3 tool rounds / 5 calls; never invent mis
             long started = System.nanoTime();
             String name = call.path("function").path("name").asText(),
                     key = call.path("function").toString();
+            UUID taskId = traceTask(context, "tool_call", name, call.path("function").toString());
             String content, status;
             boolean cached = false;
             if (used >= MAX_TOOL_CALLS) {
@@ -224,6 +248,7 @@ You may re-query stale evidence within 3 tool rounds / 5 calls; never invent mis
                                     .put("status", status)
                                     .put("cached", cached)
                                     .put("duration_ms", elapsed(started)));
+            traceTaskDone(context, taskId, status, content, "error".equals(status) ? "tool_error" : null);
             messages.add(
                     Jsons.obj()
                             .put("role", "tool")
@@ -245,13 +270,35 @@ You may re-query stale evidence within 3 tool rounds / 5 calls; never invent mis
                                 "Tool budget exhausted. Answer with available evidence and"
                                         + " limitations only. Do not request more tools."));
         applyContextBudget(context, messages);
-        ObjectNode result = model.complete(messages, tools.definitions(), true);
+        UUID taskId = traceTask(context, "llm_call", "answer_with_evidence", "budget_exhausted_summary");
+        ObjectNode result;
+        try {
+            result = model.complete(messages, tools.definitions(), true);
+            traceTaskDone(context, taskId, "completed", "最终总结已生成", null);
+        } catch (RuntimeException exception) {
+            traceTaskDone(context, taskId, "failed", null, exception.getClass().getSimpleName());
+            throw exception;
+        }
         if (result.has("tool_calls") && !result.path("tool_calls").isEmpty())
             throw new BusinessException(502, "Model ignored tool budget");
         context.put("model_calls", context.path("model_calls").asInt() + 1)
                 .put("reply", OpenAiCompatibleModel.reply(result))
                 .put("finish_reason", "tool_budget_exhausted");
         return Map.of("context", context);
+    }
+
+    private UUID traceTask(ObjectNode context, String type, String name, String input) {
+        if (traceService == null || !context.hasNonNull("trace_agent_run_id")) return null;
+        UUID agentId = UUID.fromString(context.path("trace_agent_run_id").asText());
+        int sequence = context.path("trace_task_seq").asInt() + 1;
+        context.put("trace_task_seq", sequence);
+        return traceService.startTask(agentId, null, type, name, sequence, input);
+    }
+
+    private void traceTaskDone(ObjectNode context, UUID taskId, String status, String output, String errorKind) {
+        if (traceService == null || taskId == null) return;
+        traceService.completeTask(UUID.fromString(context.path("trace_agent_run_id").asText()), taskId,
+                status, output, errorKind);
     }
 
     private static void applyContextBudget(ObjectNode context, ArrayNode messages) {

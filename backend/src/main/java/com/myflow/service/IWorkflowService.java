@@ -15,4 +15,6 @@ public interface IWorkflowService {
     PageVO<WorkflowReportVO> queryPage(int limit, int offset);
 
     WorkflowMetricsVO metrics();
+
+    AgentRunStartVO startAsync(WorkflowRequestDTO request);
 }

@@ -28,6 +28,7 @@ public class CollaborationGraph {
     private final IIssueTriageService issues;
     private final ICiDiagnosisService diagnoses;
     private final CiEvidenceCollector collector;
+    private final TraceService traceService;
     private final CompiledGraph<AgentState> graph;
 
     public CollaborationGraph(
@@ -36,10 +37,22 @@ public class CollaborationGraph {
             ICiDiagnosisService diagnoses,
             CiEvidenceCollector collector)
             throws Exception {
+        this(reviews, issues, diagnoses, collector, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CollaborationGraph(
+            IReviewService reviews,
+            IIssueTriageService issues,
+            ICiDiagnosisService diagnoses,
+            CiEvidenceCollector collector,
+            TraceService traceService)
+            throws Exception {
         this.reviews = reviews;
         this.issues = issues;
         this.diagnoses = diagnoses;
         this.collector = collector;
+        this.traceService = traceService;
         graph =
                 new StateGraph<>(AgentState::new)
                         .addNode(
@@ -86,6 +99,10 @@ public class CollaborationGraph {
     }
 
     public WorkflowReportVO run(WorkflowRequestDTO request) {
+        return run(request, null);
+    }
+
+    public WorkflowReportVO run(WorkflowRequestDTO request, UUID agentRunId) {
         var pr = GitHubTools.parsePr(request.getPrUrl());
         var job = CiEvidenceCollector.parse(request.getJobUrl());
         if (!pr.owner().equalsIgnoreCase(job.owner()) || !pr.repo().equalsIgnoreCase(job.repo()))
@@ -106,70 +123,91 @@ public class CollaborationGraph {
         long started = System.nanoTime();
         var context = Jsons.obj();
         context.set("report", Jsons.MAPPER.valueToTree(report));
-        var state =
-                graph.invoke(GraphInput.args(Map.of("context", context)), RunnableConfig.empty())
-                        .orElseThrow(() -> new BusinessException(502, "协作图没有返回结果。"));
-        report = read(state);
-        report.setDurationMs(ChatGraph.elapsed(started));
-        return report;
+        UUID workflowRunId = traceService == null || agentRunId == null ? null
+                : traceService.startWorkflowRun(agentRunId, "collaboration_graph", report.getPrUrl());
+        if (agentRunId != null) context.put("trace_agent_run_id", agentRunId.toString());
+        if (workflowRunId != null) context.put("trace_workflow_run_id", workflowRunId.toString());
+        try {
+            var state = graph.invoke(GraphInput.args(Map.of("context", context)), RunnableConfig.empty())
+                    .orElseThrow(() -> new BusinessException(502, "协作图没有返回结果。"));
+            report = read(state);
+            report.setDurationMs(ChatGraph.elapsed(started));
+            if (traceService != null && agentRunId != null)
+                traceService.completeWorkflow(agentRunId, workflowRunId, report.getStatus());
+            return report;
+        } catch (RuntimeException exception) {
+            if (traceService != null && agentRunId != null)
+                traceService.completeWorkflow(agentRunId, workflowRunId, "failed");
+            throw exception;
+        }
     }
 
     private Map<String, Object> plan(AgentState state) {
         var r = read(state);
         long start = System.nanoTime();
+        UUID taskId = traceTask(state, "planner", "Planner 计划节点");
         PlannerPolicy.Decision decision;
         try {
             decision = PlannerPolicy.create(r.getIssueUrl(), r.getPrUrl(), r.getJobUrl());
             r.setPlannerMode(decision.mode());
             step(r, "planner", "completed", start, null,
                     "受约束 Planner 已生成并校验计划；不允许未知节点或超出调用预算。");
+            traceTaskDone(state, taskId, "completed", "计划已生成", null);
         } catch (RuntimeException e) {
             decision = PlannerPolicy.fixedFallback(r.getIssueUrl());
             r.setPlannerMode(decision.mode());
             r.getPlannerWarnings().add("Planner 计划未通过校验，已回退安全固定路线。");
             step(r, "planner", "fallback", start, null, "计划校验失败，使用安全固定路线。");
+            traceTaskDone(state, taskId, "fallback", "已回退固定计划", e.getClass().getSimpleName());
         }
         r.setPlannedNodes(decision.nodes());
         r.setPlan(decision.descriptions());
         r.setNextNode(decision.nodes().get(0));
-        return write(r);
+        return write(state, r);
     }
 
     private Map<String, Object> triage(AgentState state) {
         var r = read(state);
         long start = System.nanoTime();
+        UUID taskId = traceTask(state, "issue_agent", "Issue 分诊");
         try {
             var request = new IssueTriageDTO();
             request.setIssueUrl(r.getIssueUrl());
             // 复用独立分诊接口的证据采集、结构化输出校验和子报告保存。
             r.setIssue(issues.triage(request));
             step(r, "issue_agent", "completed", start, null, "Issue 分诊已返回；关联关系仍需人工核对。");
+            traceTaskDone(state, taskId, "completed", "Issue 分诊完成", null);
         } catch (RuntimeException e) {
             failed(r, "issue_agent", start, e);
+            traceTaskDone(state, taskId, "failed", null, e.getClass().getSimpleName());
         }
         r.setNextNode("pr_agent");
-        return write(r);
+        return write(state, r);
     }
 
     private Map<String, Object> review(AgentState state) {
         var r = read(state);
         long start = System.nanoTime();
+        UUID taskId = traceTask(state, "pr_agent", "PR 审查");
         try {
             var request = new ReviewRequestDTO();
             request.setPrUrl(r.getPrUrl());
             r.setReview(reviews.createReview(request));
             step(r, "pr_agent", "completed", start, null, "PR 分析已返回，结论仍需核验。");
+            traceTaskDone(state, taskId, "completed", "PR 审查完成", null);
         } catch (RuntimeException e) {
             failed(r, "pr_agent", start, e);
+            traceTaskDone(state, taskId, "failed", null, e.getClass().getSimpleName());
             step(r, "ci_agent", "skipped", System.nanoTime(), null, "PR 分析失败，图将直接进入 Observer。");
         }
         r.setNextNode(r.getReview() == null ? "observer" : "ci_agent");
-        return write(r);
+        return write(state, r);
     }
 
     private Map<String, Object> diagnose(AgentState state) {
         var r = read(state);
         long start = System.nanoTime();
+        UUID taskId = traceTask(state, "ci_agent", "CI 诊断");
         try {
             var evidence = collector.collect(r.getJobUrl());
             r.setCiEvidence(evidence);
@@ -190,16 +228,19 @@ public class CollaborationGraph {
                 r.setCiEvidence(null);
                 step(r, "ci_agent", "completed", start, null, "同提交的 CI 分析已返回。");
             }
+            traceTaskDone(state, taskId, "completed", "CI 节点完成", null);
         } catch (RuntimeException e) {
             failed(r, "ci_agent", start, e);
+            traceTaskDone(state, taskId, "failed", null, e.getClass().getSimpleName());
         }
         r.setNextNode("observer");
-        return write(r);
+        return write(state, r);
     }
 
     private Map<String, Object> observe(AgentState state) {
         var r = read(state);
         long start = System.nanoTime();
+        UUID taskId = traceTask(state, "observer", "Observer 汇总");
         // 只累计成功返回的子报告；异常中可能已产生的模型请求无法准确统计。
         r.setModelCalls(
                 (r.getIssue() == null ? 0 : r.getIssue().getModelCalls())
@@ -263,8 +304,25 @@ public class CollaborationGraph {
                         ? "有限证据已整理，请人工复核；未评估是否可合并。"
                         : "存在失败阶段或待确认事项，请结合子报告核验；未评估是否可合并。");
         step(r, "observer", "completed", start, null, "规则核验已完成，不调用模型，不授权合并。");
+        traceTaskDone(state, taskId, "completed", "Observer 汇总完成", null);
         r.setNextNode(null);
-        return write(r);
+        return write(state, r);
+    }
+
+    private UUID traceTask(AgentState state, String taskType, String taskName) {
+        if (traceService == null || !state.context().hasNonNull("trace_agent_run_id")) return null;
+        UUID agentId = UUID.fromString(state.context().path("trace_agent_run_id").asText());
+        UUID workflowId = state.context().hasNonNull("trace_workflow_run_id")
+                ? UUID.fromString(state.context().path("trace_workflow_run_id").asText()) : null;
+        int sequence = state.context().path("trace_task_seq").asInt() + 1;
+        state.context().put("trace_task_seq", sequence);
+        return traceService.startTask(agentId, workflowId, "graph_node", taskName, sequence, taskType);
+    }
+
+    private void traceTaskDone(AgentState state, UUID taskId, String status, String output, String errorKind) {
+        if (traceService == null || taskId == null) return;
+        traceService.completeTask(UUID.fromString(state.context().path("trace_agent_run_id").asText()),
+                taskId, status, output, errorKind);
     }
 
     private static WorkflowReportVO read(AgentState state) {
@@ -274,8 +332,10 @@ public class CollaborationGraph {
         return report;
     }
 
-    private static Map<String, Object> write(WorkflowReportVO report) {
-        var context = Jsons.obj();
+    private static Map<String, Object> write(AgentState state, WorkflowReportVO report) {
+        // LangGraph 节点返回的是新的 context；必须保留 trace_* 字段和任务序号，
+        // 否则 planner 之后的节点会失去 AgentRun/WorkflowRun 关联，SSE 也只能看到第一步。
+        var context = state.context().deepCopy();
         context.set("report", Jsons.MAPPER.valueToTree(report));
         context.put("next_node", report.getNextNode());
         return Map.of("context", context);

@@ -8,10 +8,10 @@ import com.myflow.exception.BusinessException;
 import com.myflow.github.CiJobDiscovery;
 import com.myflow.mapper.WorkflowRecordMapper;
 import com.myflow.service.IWorkflowService;
+import com.myflow.service.TraceService;
 import com.myflow.utils.PageUtils;
 import com.myflow.vo.*;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.dao.DataAccessException;
@@ -21,14 +21,34 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.UUID;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class WorkflowServiceImpl implements IWorkflowService {
     private final CollaborationGraph graph;
     private final CiJobDiscovery jobDiscovery;
     private final WorkflowRecordMapper records;
+    private final TraceService traceService;
+    private final Executor agentRunExecutor;
+
+    public WorkflowServiceImpl(CollaborationGraph graph, CiJobDiscovery jobDiscovery, WorkflowRecordMapper records) {
+        this(graph, jobDiscovery, records, null, null);
+    }
+
+    public WorkflowServiceImpl(CollaborationGraph graph, CiJobDiscovery jobDiscovery, WorkflowRecordMapper records,
+                               TraceService traceService) {
+        this(graph, jobDiscovery, records, traceService, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WorkflowServiceImpl(CollaborationGraph graph, CiJobDiscovery jobDiscovery, WorkflowRecordMapper records,
+                               TraceService traceService,
+                               @org.springframework.beans.factory.annotation.Qualifier("agentRunExecutor") Executor agentRunExecutor) {
+        this.graph = graph; this.jobDiscovery = jobDiscovery; this.records = records;
+        this.traceService = traceService; this.agentRunExecutor = agentRunExecutor;
+    }
 
     @Override
     public CiJobDiscoveryVO discoverJobs(String prUrl) {
@@ -37,8 +57,36 @@ public class WorkflowServiceImpl implements IWorkflowService {
 
     @Override
     public WorkflowReportVO run(WorkflowRequestDTO request) {
+        UUID agentRunId = traceService == null ? null
+                : traceService.startAgentRun("collaboration_agent", null, request.getPrUrl());
+        try {
+            var report = runWithTrace(request, agentRunId);
+            if (traceService != null) traceService.completeAgent(agentRunId, "completed", report.getSummary(), null);
+            return report;
+        } catch (RuntimeException exception) {
+            if (traceService != null) traceService.completeAgent(agentRunId, "failed", null, exception.getClass().getSimpleName());
+            throw exception;
+        }
+    }
+
+    @Override
+    public AgentRunStartVO startAsync(WorkflowRequestDTO request) {
+        if (traceService == null) throw new BusinessException(503, "运行轨迹服务未启用。");
+        UUID agentRunId = traceService.startAgentRun("collaboration_agent", null, request.getPrUrl());
+        CompletableFuture.runAsync(() -> {
+            try {
+                var report = runWithTrace(request, agentRunId);
+                traceService.completeAgent(agentRunId, "completed", report.getSummary(), null);
+            } catch (RuntimeException exception) {
+                traceService.completeAgent(agentRunId, "failed", null, exception.getClass().getSimpleName());
+            }
+        }, agentRunExecutor == null ? Runnable::run : agentRunExecutor);
+        return new AgentRunStartVO(agentRunId.toString(), "running", "/api/agent-runs/" + agentRunId + "/events");
+    }
+
+    private WorkflowReportVO runWithTrace(WorkflowRequestDTO request, UUID agentRunId) {
         // 图执行不包在数据库长事务中；模型分析完成后仅保存一次结果。
-        var report = graph.run(request);
+        var report = traceService == null ? graph.run(request) : graph.run(request, agentRunId);
         report.setReportSaved(true);
         var record = new WorkflowRecord();
         record.setId(report.getRunId().toString());

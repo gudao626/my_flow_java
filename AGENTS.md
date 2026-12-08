@@ -16,6 +16,8 @@
 - CollaborationGraph 使用 PlannerPolicy 生成受约束节点计划：按是否有同仓库 Issue 选择 `pr→ci→observer` 或 `issue→pr→ci→observer`，校验允许节点、依赖顺序、输入证据和最大节点数；校验失败回退安全固定计划。Issue 失败仍继续 PR，PR 失败跳过 CI；同仓库单 Job 先核验 SHA 再调用 CI 模型。Observer 必须标记 Issue 与 PR 关联未经验证，不能声称需求已实现。图支持阶段记录、部分结果和独立工作流历史；它不是模型自由规划、并行执行或完整多 Agent 平台。
 - 已实现 `GET /api/workflows/{id}/evaluation` 的工作流快照规则评估：只读取已保存 VO，检查计划、阶段完成率、版本一致性、Finding 引用和人工复核条件；不重新调用模型、GitHub 或图。它是可解释的完整性审计，不是模型质量评分或合并授权。
 - 已实现 `GET /api/workflows/metrics`：只读取最近 100 条 `workflow_runs` 快照，聚合状态分布、平均耗时、模型调用、阶段失败率和待确认数量。指标是运行治理样本，不是模型准确率、全量实时监控或合并许可。
+- Agent 运行轨迹使用 `agent_runs`、`workflow_run_traces`、`task_runs`、`run_events` 四张 MySQL 表；`TraceService` 是尽力而为的观测旁路，写入失败不能丢弃 Chat/Workflow 主结果。`POST /api/agent-runs/chat|workflow` 异步返回 AgentRun ID，`GET /api/agent-runs/{id}/events` 通过 SSE 推送并按 `seq` 回放。SseEmitter 只保证单实例实时广播，不能宣称已有 Redis/Kafka 跨实例追踪。
+- 异步运行使用 `AgentAsyncConfig` 的有界 `ThreadPoolTaskExecutor`，不要把模型/GitHub 长请求改回无限制新线程；生产参数需结合并发、平均耗时和上游限流压测。
 - CI Job 候选发现 GET /api/workflows/ci-jobs 只读：按 PR head SHA 查询有限 Actions runs/jobs，校验同 run、同 SHA 和查询前后 PR 版本，用户选择具体 Job 后仍走协作图的 SHA 核验。不能声称已自动发现所有检查或自动判断能否合并。
 - Repo Health 采集 GitHub 开放 Issue/PR 与默认分支 Actions 运行的有限第一页；Issues API 必须排除 PR。数据是采样而非全量，部分失败保留其余来源并标记 partial。独立 POST 保存快照，GET 只读历史；聊天工具只采集，不保存独立快照。不声称已经实现增量同步、全仓库统计或合并许可。
 - ActionDraft 仅支持开放 Issue 评论。聊天工具只能保存 pending 草稿，不能调用 confirm。确认需本地独立 ACTION_APPROVAL_KEY 与 GitHub Token；数据库原子领取 pending 后最多发送一次写请求，网络/响应未知时标记 unknown 并禁止自动重试。状态不是完整审计事件，尚无多用户身份与权限体系；不要声称已实现全部 DevFlow 写操作。
